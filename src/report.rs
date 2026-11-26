@@ -333,6 +333,27 @@ pub fn show(widget: &impl IsA<gtk::Widget>, problem: Problem) {
     overlay.add_toast(toast);
 }
 
+/// Shows `problem` as a toast with a Try Again button running `retry`, and
+/// logs it; for problems the user can clear up (a file still open
+/// elsewhere). The details are then only in the Error Log, since a toast
+/// holds one button.
+pub fn show_with_retry(widget: &impl IsA<gtk::Widget>, problem: Problem, retry: impl Fn() + 'static) {
+    record(&problem);
+    let Some(overlay) =
+        widget.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>()
+    else {
+        return;
+    };
+    let toast = adw::Toast::builder()
+        .title(&problem.summary)
+        .button_label(dialogs::TRY_AGAIN)
+        .timeout(10)
+        .build();
+    toast.set_use_markup(false);
+    toast.connect_button_clicked(move |_| retry());
+    overlay.add_toast(toast);
+}
+
 /// Logs that `app` was started and handed `address`.
 pub fn launched(app: &gio::AppInfo, address: &str) {
     let (program, command) = describe_app(app);

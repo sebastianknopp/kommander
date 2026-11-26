@@ -163,6 +163,20 @@ pub fn failed(names: &[String], verb: &str, participle: &str, reason: &str) -> S
     }
 }
 
+/// The toast when files could not be deleted because another app (or
+/// another computer, on a share) still has them open: says what to do.
+pub fn still_open(names: &[String]) -> String {
+    match names {
+        [name] => format!(
+            "Couldn’t delete “{name}”: it’s still open in another app, perhaps a video player. Close it and try again."
+        ),
+        _ => format!(
+            "Couldn’t delete {}: they’re still open in another app, perhaps a video player. Close them and try again.",
+            files(names.len())
+        ),
+    }
+}
+
 /// Heading of the Move to Trash dialog.
 pub fn trash_question(names: &[String]) -> String {
     match names {
@@ -1223,6 +1237,18 @@ pub fn confirm_quit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_open_says_what_to_do() {
+        assert_eq!(
+            still_open(&["clip.mp4".into()]),
+            "Couldn’t delete “clip.mp4”: it’s still open in another app, perhaps a video player. Close it and try again."
+        );
+        assert_eq!(
+            still_open(&["a.mp4".into(), "b.mp4".into()]),
+            "Couldn’t delete 2 files: they’re still open in another app, perhaps a video player. Close them and try again."
+        );
+    }
 
     #[test]
     fn archive_wording() {

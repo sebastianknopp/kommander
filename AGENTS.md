@@ -320,7 +320,11 @@ Module map (`src/`):
   and the address handed over) and pass it to `report::show` (toast with
   Details, log, stderr). Problems already shown another way (a toast with
   Undo, the preview pane) or with nothing to show go to `report::record`
-  (log and stderr only). Starting another program is logged with
+  (log and stderr only). Problems the user can clear up and retry go to
+  `report::show_with_retry` (toast with Try Again, details in the Error
+  Log): deleting files still open elsewhere (GIO's Busy, as a share
+  reports a file another app or computer holds; `window.rs`'s
+  `delete_now`, wording `dialogs::still_open`). Starting another program is logged with
   `report::launched`. Plain toasts are for successes and refusals
   ("A folder can’t be put inside itself"). The owner reports problems by
   pasting the details, so keep them complete.

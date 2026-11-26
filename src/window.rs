@@ -1803,34 +1803,56 @@ fn delete_permanently(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File
     let state = state.clone();
     let panel = panel.clone();
     dialogs::confirm_delete(&parent, &names, no_trash, move || {
-        let (state, panel, files) = (state.clone(), panel.clone(), files.clone());
-        let folder = panel.folder();
-        let neighbour = panel.neighbour_after(&files);
-        glib::spawn_future_local(async move {
-            let mut failed = Vec::new();
-            for file in &files {
-                if let Err(error) = ops::delete_recursively(file).await {
-                    failed.push((file.clone(), error));
-                }
+        delete_now(&state, &panel, files.clone());
+    });
+}
+
+/// Deletes `files` for good, already asked. Files still open elsewhere
+/// (Busy: a video player playing it, or another computer on a share) get
+/// a toast saying so with Try Again, which deletes just those, unasked.
+fn delete_now(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
+    let (state, panel) = (state.clone(), panel.clone());
+    let folder = panel.folder();
+    let neighbour = panel.neighbour_after(&files);
+    glib::spawn_future_local(async move {
+        let mut failed = Vec::new();
+        for file in &files {
+            if let Err(error) = ops::delete_recursively(file).await {
+                failed.push((file.clone(), error));
             }
-            state.reread_unwatched();
-            if_showing(&panel, &folder, |panel| {
-                panel.clear_marks();
-                if let Some(name) = neighbour {
-                    panel.put_cursor_on(name);
-                }
-            });
-            if let Some((_, error)) = failed.first() {
-                let reason = dialogs::reason(error);
-                let names: Vec<String> = failed.iter().map(|(file, _)| file_name(file)).collect();
-                let summary = dialogs::failed(&names, "delete", "deleted", &reason);
-                let mut problem = Problem::new(&summary, &dialogs::attempt::delete(&names_of(&files)));
-                for (file, error) in &failed {
-                    problem = problem.failure(file, error);
-                }
-                state.report(problem);
+        }
+        state.reread_unwatched();
+        if_showing(&panel, &folder, |panel| {
+            panel.clear_marks();
+            if let Some(name) = neighbour {
+                panel.put_cursor_on(name);
             }
         });
+        let Some((_, error)) = failed.first() else {
+            return;
+        };
+        let names: Vec<String> = failed.iter().map(|(file, _)| file_name(file)).collect();
+        let busy = failed.iter().all(|(_, error)| error.matches(gio::IOErrorEnum::Busy));
+        let summary = if busy {
+            dialogs::still_open(&names)
+        } else {
+            dialogs::failed(&names, "delete", "deleted", &dialogs::reason(error))
+        };
+        let mut problem = Problem::new(&summary, &dialogs::attempt::delete(&names_of(&files)));
+        for (file, error) in &failed {
+            problem = problem.failure(file, error);
+        }
+        if busy {
+            let again: Vec<gio::File> = failed.into_iter().map(|(file, _)| file).collect();
+            let (weak_state, weak_panel) = (Rc::downgrade(&state), Rc::downgrade(&panel));
+            report::show_with_retry(&state.toasts, problem, move || {
+                if let (Some(state), Some(panel)) = (weak_state.upgrade(), weak_panel.upgrade()) {
+                    delete_now(&state, &panel, again.clone());
+                }
+            });
+        } else {
+            state.report(problem);
+        }
     });
 }
 
