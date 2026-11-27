@@ -127,6 +127,15 @@ Module map (`src/`):
   Escape/Backspace back, Tab, F10); F5/F6 into it are refused with a
   toast. Ctrl+R's pill names the server on network folders ("Reloaded
   from pinky-two · no changes").
+  Shares report no changes made by others, so a share folder (any
+  unwatched listing) on screen is looked at again (`check_share`,
+  `Reread::Check`): every 30 s while the window is active and when it
+  becomes active again (if read over 10 s before), never in the
+  background, after slow reads less often (`check_due`: at least 20 times
+  the last read's duration; tested). The fresh listing replaces the shown
+  one only if something is new, gone or changed; no pill, no toast. The
+  owner asked for it sparing; keep it so. Timer and trigger are in
+  `window.rs` (`SHARE_CHECK_EVERY`, `check_shares`).
 - `listings.rs` — one folder's listing (read in the background), the
   recently visited folders both panels share (local ones kept up to date by
   GTK, others read again on return), and file icons by name (no file is

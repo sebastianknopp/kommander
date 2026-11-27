@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -549,6 +550,34 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
             }
         });
     }
+
+    // Shares tell nobody what others change there (gvfs's smb backend
+    // watches no folders; GNOME Files misses it too), so share folders on
+    // screen are looked at again: every half minute while the window is
+    // in front, and when it comes back to the front. Sparingly, by the
+    // owner's wish: never in the background, slow folders less often, and
+    // the list is touched only if something changed (`Panel::check_share`).
+    let state_weak = Rc::downgrade(&state);
+    let window_weak = window.downgrade();
+    glib::timeout_add_local(SHARE_CHECK_EVERY, move || {
+        let (Some(state), Some(window)) = (state_weak.upgrade(), window_weak.upgrade()) else {
+            return glib::ControlFlow::Break;
+        };
+        if window.is_active() {
+            // A little slack: a folder read just after the last tick is
+            // a hair short of the full age at this one.
+            state.check_shares(SHARE_CHECK_EVERY - Duration::from_secs(5));
+        }
+        glib::ControlFlow::Continue
+    });
+    let state_weak = Rc::downgrade(&state);
+    window.connect_is_active_notify(move |window| {
+        if window.is_active()
+            && let Some(state) = state_weak.upgrade()
+        {
+            state.check_shares(SHARE_CHECK_ON_RETURN);
+        }
+    });
 
     // Both panels' folders are remembered when the window closes. While
     // copies or moves are running, it first asks whether to stop them.
@@ -1546,6 +1575,16 @@ impl State {
     /// After files were created, renamed, moved or deleted: panels whose
     /// folder is not watched (network shares) read it again, so the change
     /// shows at once (see `Panel::reread_if_unwatched`).
+    /// Looks again at the share folders in the panels on screen whose last
+    /// read is older than `min_age` (see `build`).
+    fn check_shares(&self, min_age: Duration) {
+        for (panel, slot) in self.panels.iter().zip(&self.slots) {
+            if slot.is_visible() {
+                panel.check_share(min_age);
+            }
+        }
+    }
+
     fn reread_unwatched(&self) {
         for panel in &self.panels {
             panel.reread_if_unwatched();
@@ -2472,6 +2511,11 @@ impl State {
         }
     }
 }
+
+/// How often share folders on screen are looked at again while the window
+/// is in front, and how old their last read must be when it comes back.
+const SHARE_CHECK_EVERY: Duration = Duration::from_secs(30);
+const SHARE_CHECK_ON_RETURN: Duration = Duration::from_secs(10);
 
 const DEVELOPER: &str = "Sebastian Knopp";
 

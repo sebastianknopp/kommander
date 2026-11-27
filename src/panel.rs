@@ -63,6 +63,11 @@ enum Reread {
     /// After the share was connected again: success says so; failing
     /// again leaves the page saying it can't be reached.
     Reconnected,
+    /// The regular look at a share folder for what others changed there
+    /// (`check_share`): like `Quiet`, but the fresh listing is swapped in
+    /// only if something is new, gone or changed, so an unchanged folder
+    /// is never disturbed.
+    Check,
 }
 
 /// Marks the FileInfo of the ".." row (see `parent_entry`).
@@ -113,6 +118,9 @@ pub struct Panel {
     trip: Cell<u64>,
     /// A fresh read of the shown folder, where watching it is not reliable.
     refresh: RefCell<Option<Waiting>>,
+    /// When the shown folder was last read, and how long that took (zero
+    /// if unknown); `check_share` waits longer after slow reads.
+    last_read: Cell<Option<(Instant, Duration)>>,
     /// The panel is waiting for a slow folder: it shows the spinner and
     /// the folder on its way in the path strip (see `show_waiting`).
     waiting: Cell<bool>,
@@ -442,6 +450,7 @@ impl Panel {
             pending: RefCell::default(),
             trip: Cell::new(0),
             refresh: RefCell::default(),
+            last_read: Cell::new(None),
             waiting: Cell::new(false),
             scrolled,
             unreachable_page,
@@ -1290,6 +1299,7 @@ impl Panel {
             self.parent_row.remove_all();
         }
         self.listing.replace(Some(listing.clone()));
+        self.last_read.set(Some((Instant::now(), Duration::ZERO)));
         self.visible.set_model(Some(listing.model()));
         self.look_up_types(listing);
         self.place_cursor(cursor_on);
@@ -1382,6 +1392,28 @@ impl Panel {
         }
     }
 
+    /// Looks again at a shown folder that is not watched (a share, which
+    /// tells nobody what others change there), if its last read is older
+    /// than `min_age`, or than 20 times that read took (`check_due`), so a
+    /// slow folder is asked less often. Called by `window.rs` while the
+    /// window is active; swaps the listing only if something changed
+    /// (`Reread::Check`). Not while on the way elsewhere, reading already,
+    /// or while the share can't be reached.
+    pub fn check_share(self: &Rc<Self>, min_age: Duration) {
+        if self.pending.borrow().is_some() || self.refresh.borrow().is_some() || self.unreachable.get() {
+            return;
+        }
+        let Some(listing) = self.shown().filter(|listing| !listing.is_watched()) else {
+            return;
+        };
+        if let Some((at, took)) = self.last_read.get()
+            && !check_due(at.elapsed(), took, min_age)
+        {
+            return;
+        }
+        self.read_again(&listing.folder(), self.trip.get(), Reread::Check);
+    }
+
     /// Reads the shown folder again in the background, quietly, even if it
     /// is watched: GTK's listing hears of a file being added, but not of it
     /// growing afterwards, so a file written in place (an archive) would
@@ -1419,12 +1451,14 @@ impl Panel {
         let fresh = Listing::new(folder);
         let weak = Rc::downgrade(self);
         let started = timing().then(Instant::now);
+        let begun = Instant::now();
         let handler = fresh.model().connect_loading_notify(move |list| {
             if !list.is_loading()
                 && let Some(panel) = weak.upgrade()
                 && panel.trip.get() == trip
                 && let Some(refresh) = panel.refresh.take()
             {
+                panel.last_read.set(Some((Instant::now(), begun.elapsed())));
                 panel.refreshed(&refresh.listing, started, why);
             }
         });
@@ -1458,7 +1492,7 @@ impl Panel {
                 return;
             }
             self.clear_unreachable();
-            if why != Reread::Quiet {
+            if why != Reread::Quiet && why != Reread::Check {
                 let name = folder.basename().map_or_else(
                     || folder.parse_name().to_string(),
                     |name| name.to_string_lossy().into_owned(),
@@ -1472,7 +1506,18 @@ impl Panel {
             return;
         }
         self.clear_unreachable();
-        if why != Reread::Quiet && let Some(old) = self.shown() {
+        if why == Reread::Check
+            && let Some(old) = self.shown()
+            && old.error().is_none()
+        {
+            let filter = self.hidden_filter.clone();
+            let found =
+                compare_listings(old.model().upcast_ref(), fresh.model().upcast_ref(), |info| filter.match_(info));
+            if found == (0, 0, 0) {
+                return;
+            }
+        }
+        if why != Reread::Quiet && why != Reread::Check && let Some(old) = self.shown() {
             let filter = self.hidden_filter.clone();
             let (new, gone, changed) =
                 compare_listings(old.model().upcast_ref(), fresh.model().upcast_ref(), |info| filter.match_(info));
@@ -3104,6 +3149,13 @@ fn format_date(date: &glib::DateTime) -> String {
     date.format(format).map(Into::into).unwrap_or_default()
 }
 
+/// Whether a folder last read `age` ago, in `took`, is due for another
+/// look (`Panel::check_share`): after `min_age`, and never sooner than 20
+/// times the last read's duration.
+fn check_due(age: Duration, took: Duration, min_age: Duration) -> bool {
+    age >= min_age.max(took * 20)
+}
+
 /// How the rows of a folder read again (`fresh`) differ from those shown
 /// before (`old`), counting only rows `shown` lets through: how many are
 /// new, gone, and changed (another size or modification time).
@@ -3134,6 +3186,19 @@ fn compare_listings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_checks_wait_longer_after_slow_reads() {
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        assert!(!check_due(s(29), ms(200), s(30)));
+        assert!(check_due(s(30), ms(200), s(30)));
+        // A 3 s read: the next look a minute later.
+        assert!(!check_due(s(45), s(3), s(30)));
+        assert!(check_due(s(60), s(3), s(30)));
+        // On the window's return, sooner.
+        assert!(check_due(s(10), Duration::ZERO, s(10)));
+    }
 
     #[test]
     fn a_narrow_list_drops_modified_then_size_and_keeps_the_names() {
