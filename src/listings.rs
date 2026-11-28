@@ -19,7 +19,7 @@
 // `Listing::look_up_types`), but only on drives where reading a file's start
 // is cheap: not on network shares, and not on FUSE file systems, which GIO
 // calls local although rclone (Google Drive) or sshfs behind them would
-// download part of each file just for its icon (`reads_file_starts`).
+// download part of each file just for its icon (`on_local_drive`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
@@ -66,8 +66,9 @@ const NETWORK_FILE_SYSTEMS: &[&str] = &[
 /// The files of one folder.
 pub struct Listing {
     list: gtk::DirectoryList,
-    /// Whether GTK's watching keeps the listing up to date: local folders
-    /// yes; network shares and other GIO locations not reliably.
+    /// Whether GTK's watching keeps the listing up to date: folders on this
+    /// computer's drives yes; network shares, cloud drives (rclone) and
+    /// other GIO locations not reliably.
     watched: Cell<bool>,
     /// The folder's identity on its drive ("id::file"), to recognise a
     /// folder deleted and made anew, or replaced by another one.
@@ -75,7 +76,7 @@ pub struct Listing {
     /// How many files have had their real type looked up (`MOST_LOOKED_UP`).
     looked_up: Cell<u32>,
     /// Whether files here may be read to learn their type; None until the
-    /// folder's file system is known (`reads_file_starts`).
+    /// folder's file system is known (`on_local_drive`).
     reads_types: Cell<Option<bool>>,
     /// Type lookups asked for before that was known; they start once it is.
     lookups_waiting: RefCell<Vec<std::rc::Weak<Lookup>>>,
@@ -115,9 +116,10 @@ impl Listing {
                     listing.identity.replace(identity.map(Into::into));
                 }
                 // A network share mounted as a local path (gvfs, NFS, SMB)
-                // looks local, but changes made elsewhere are not reported.
-                // And there, or on a FUSE drive such as rclone's, files are
-                // not read for their icons.
+                // or a cloud drive mounted through FUSE (rclone, sshfs)
+                // looks local, but changes made elsewhere are not reported
+                // (`on_local_drive`). And there files are not read for
+                // their icons.
                 let attributes = format!(
                     "{},{}",
                     gio::FILE_ATTRIBUTE_FILESYSTEM_REMOTE,
@@ -132,10 +134,11 @@ impl Listing {
                     .as_ref()
                     .and_then(|info| info.attribute_string(gio::FILE_ATTRIBUTE_FILESYSTEM_TYPE));
                 if let Some(listing) = weak.upgrade() {
-                    if remote {
+                    let local_drive = on_local_drive(remote, kind.as_deref());
+                    if !local_drive {
                         listing.watched.set(false);
                     }
-                    listing.file_system_known(reads_file_starts(remote, kind.as_deref()));
+                    listing.file_system_known(local_drive);
                 }
             });
         }
@@ -198,7 +201,7 @@ impl Listing {
     /// calls `found` with each entry whose icon has changed. The answer is
     /// kept in the entry, so a remembered folder keeps its icons. Only on
     /// local drives: reading files over the network is what made listings
-    /// slow (see `reads_file_starts`). While the folder's file system is
+    /// slow (see `on_local_drive`). While the folder's file system is
     /// not known yet, the lookup starts once it is. Stops when the returned
     /// lookup is dropped (the panel left).
     pub fn look_up_types(
@@ -240,14 +243,18 @@ impl Listing {
     }
 }
 
-/// Whether files may be read to learn their type, on a file system that
-/// is `remote` (GIO's "filesystem::remote") and of the kind `kind` (GIO's
-/// "filesystem::type"). Not on network file systems, and not on FUSE ones
-/// (rclone, sshfs: GIO calls them local, but each read may be a download).
-/// A local USB drive mounted through FUSE (NTFS, exFAT) is skipped too:
-/// GIO calls it "fuse" just the same; its files only keep the icon their
-/// name gives them.
-fn reads_file_starts(remote: bool, kind: Option<&str>) -> bool {
+/// Whether a file system that is `remote` (GIO's "filesystem::remote") and
+/// of the kind `kind` (GIO's "filesystem::type") is a drive of this
+/// computer. Not network file systems, and not FUSE ones (rclone, sshfs:
+/// GIO calls them local). There files are not read to learn their type
+/// (each read may be a download), and the system reports only what this
+/// computer changes, not what others change on the server or in the
+/// cloud, so their folders are looked at again as shares are
+/// (`Panel::check_share`). A local USB drive mounted through FUSE is
+/// skipped too if GIO calls it "fuse" (its files then only keep the icon
+/// their name gives them, and get looked at again); as "fuseblk" (NTFS,
+/// exFAT) it counts as local.
+fn on_local_drive(remote: bool, kind: Option<&str>) -> bool {
     let Some(kind) = kind.map(str::to_ascii_lowercase) else {
         return !remote;
     };
@@ -423,6 +430,12 @@ impl Listings {
     /// Forgets `folder` (it is gone).
     pub fn forget(&self, folder: &gio::File) {
         self.recent.borrow_mut().remove(&folder.uri());
+    }
+
+    /// Forgets every folder (new file types were installed: icons and
+    /// types read before may be out of date).
+    pub fn forget_all(&self) {
+        self.recent.borrow_mut().retain(|_| false);
     }
 
     /// Forgets `root` and every folder inside it (a drive going away).
@@ -680,18 +693,18 @@ mod tests {
     }
 
     #[test]
-    fn files_are_read_for_their_type_only_on_local_drives() {
+    fn only_local_drives_are_read_for_types_and_trusted_to_report_changes() {
         for kind in ["fuse", "fuse.rclone", "fuse.sshfs", "nfs", "nfs4", "cifs", "smb3", "FUSE"] {
-            assert!(!reads_file_starts(false, Some(kind)), "{kind}");
+            assert!(!on_local_drive(false, Some(kind)), "{kind}");
         }
-        for kind in ["ext4", "btrfs", "xfs", "tmpfs", "vfat"] {
-            assert!(reads_file_starts(false, Some(kind)), "{kind}");
+        for kind in ["ext4", "btrfs", "xfs", "tmpfs", "vfat", "fuseblk"] {
+            assert!(on_local_drive(false, Some(kind)), "{kind}");
             // Whatever the kind, a drive GIO calls remote is not read.
-            assert!(!reads_file_starts(true, Some(kind)), "{kind}");
+            assert!(!on_local_drive(true, Some(kind)), "{kind}");
         }
         // Not known: read unless remote.
-        assert!(reads_file_starts(false, None));
-        assert!(!reads_file_starts(true, None));
+        assert!(on_local_drive(false, None));
+        assert!(!on_local_drive(true, None));
     }
 
     #[test]

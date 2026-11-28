@@ -73,6 +73,8 @@ struct State {
     /// `apply_look`): the header bar, the main menu button, and the slot
     /// at the right end of the function-key bar.
     toolbar_view: adw::ToolbarView,
+    /// Tells when apps are installed or removed (`watch_new_file_types`).
+    apps: gio::AppInfoMonitor,
     header: adw::HeaderBar,
     menu_button: gtk::MenuButton,
     fkey_slot: gtk::Box,
@@ -487,6 +489,7 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
                 }
             }),
             toolbar_view: toolbar_view.clone(),
+            apps: gio::AppInfoMonitor::get(),
             header: header.clone(),
             menu_button: menu_button.clone(),
             fkey_slot,
@@ -570,6 +573,7 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
         }
         glib::ControlFlow::Continue
     });
+    watch_new_file_types(&state);
     let state_weak = Rc::downgrade(&state);
     window.connect_is_active_notify(move |window| {
         if window.is_active()
@@ -1588,6 +1592,15 @@ impl State {
         }
     }
 
+    /// New file types were installed: what is remembered is forgotten and
+    /// the shown folders are read again, so icons and types are up to date.
+    fn new_file_types(&self) {
+        self.listings.forget_all();
+        for panel in &self.panels {
+            panel.reread_types();
+        }
+    }
+
     /// While a copy or move runs, a panel showing its destination share
     /// fills in as files arrive (a local one does by itself): at most
     /// every few seconds, and only after another file has arrived.
@@ -2569,6 +2582,39 @@ impl State {
 
 /// How often share folders on screen are looked at again while the window
 /// is in front, and how old their last read must be when it comes back.
+/// An app installed brings new file types (a new editor knows a new
+/// kind of file), so the shown folders are read again once things have
+/// settled (`NEW_TYPES_AFTER`), as GNOME Files does when the installed
+/// apps change. Rare, so cheap.
+fn watch_new_file_types(state: &Rc<State>) {
+    // GIO reports a change only once the list of apps has been read since
+    // its last report, so it is read once now and again after each one
+    // (on a worker: it reads the apps' files).
+    let arm = || drop(gio::spawn_blocking(|| drop(gio::AppInfo::all())));
+    arm();
+    let waiting: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let state_weak = Rc::downgrade(state);
+    state.apps.connect_changed(move |_| {
+        arm();
+        if let Some(earlier) = waiting.take() {
+            earlier.remove();
+        }
+        let (state_weak, done) = (state_weak.clone(), waiting.clone());
+        let source = glib::timeout_add_local_once(NEW_TYPES_AFTER, move || {
+            done.replace(None);
+            if let Some(state) = state_weak.upgrade() {
+                state.new_file_types();
+            }
+        });
+        waiting.replace(Some(source));
+    });
+}
+
+/// How long after apps were installed or removed the folders are read
+/// again: an install changes several files one after another, and GIO
+/// notices a changed list of file types only within 5 seconds.
+const NEW_TYPES_AFTER: Duration = Duration::from_secs(6);
+
 const SHARE_CHECK_EVERY: Duration = Duration::from_secs(30);
 const SHARE_CHECK_ON_RETURN: Duration = Duration::from_secs(10);
 /// How often a destination share fills in while a copy into it runs.

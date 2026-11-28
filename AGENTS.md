@@ -128,7 +128,8 @@ Module map (`src/`):
   toast. Ctrl+R's pill names the server on network folders ("Reloaded
   from pinky-two · no changes").
   Shares report no changes made by others, so a share folder (any
-  unwatched listing) on screen is looked at again (`check_share`,
+  unwatched listing: also network and FUSE drives mounted as local paths,
+  such as rclone's Google Drive, `listings::on_local_drive`) on screen is looked at again (`check_share`,
   `Reread::Check`): every 30 s while the window is active and when it
   becomes active again (if read over 10 s before), never in the
   background, after slow reads less often (`check_due`: at least 20 times
@@ -150,7 +151,11 @@ Module map (`src/`):
   folder above that went). A folder Kommander moves takes the panels
   showing it (or a folder inside) along (`Panel::moved`, from
   `transfer_finished`); a share being copied into fills in while the copy
-  runs (`window.rs` `fill_in`, at most every 3 s).
+  runs (`window.rs` `fill_in`, at most every 3 s). When apps are
+  installed or removed (GIO's `AppInfoMonitor`, re-armed by reading the
+  app list on a worker), the remembered folders are forgotten and the
+  shown ones read again after 6 s (`Panel::reread_types`), so new file
+  types get their icons, as GNOME Files does.
 - `listings.rs` — one folder's listing (read in the background), the
   recently visited folders both panels share (local ones kept up to date by
   GTK, others read again on return), and file icons by name (no file is

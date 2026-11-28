@@ -1464,6 +1464,19 @@ impl Panel {
         }
     }
 
+    /// Reads the shown folder again and swaps it in whatever it holds
+    /// (`Reread::Quiet`): new file types were installed, so the files'
+    /// types and icons may differ though nothing else does. As GNOME Files
+    /// does when the installed apps change.
+    pub fn reread_types(self: &Rc<Self>) {
+        if self.pending.borrow().is_some() || self.unreachable.get() {
+            return;
+        }
+        if let Some(listing) = self.shown() {
+            self.read_again(&listing.folder(), self.trip.get(), Reread::Quiet);
+        }
+    }
+
     // --- Changes on disk GTK's listing misses (see watch.rs) ---
 
     /// Watches the shown folder, if it is a local one GTK watches too;
