@@ -223,7 +223,10 @@ Module map (`src/`):
 - `dnd.rs` — drag-and-drop rules (copy or move, where it lands), tested.
 - `jobs.rs` — runs copy/move requests and archive requests (`Task`) one
   after another on a worker thread and passes events back to the main
-  loop (`Outcome::Transfer` or `Outcome::Archive` when one ends).
+  loop (`Outcome::Transfer` or `Outcome::Archive` when one ends). When a
+  job ends, the panels showing its source or destination read it again
+  even where watched (`Panel::reread`, swapped only if something differs):
+  GTK's watching ignores files growing and can miss a file outright.
 - `ops/mod.rs` — small async GIO operations: new folder, rename, trash,
   delete, restore from trash.
 - `ops/transfer.rs` — the copy/move engine (blocking GIO on the worker).

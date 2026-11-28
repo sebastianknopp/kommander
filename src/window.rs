@@ -2404,7 +2404,19 @@ impl State {
             self.report(transfer_problem(&text, &transfer, summary));
         }
 
-        self.reread_unwatched();
+        // The panels showing where the files went or came from read it
+        // again even where watched (see `Panel::reread`: GTK's watching
+        // misses sizes and sometimes files); other unwatched ones as usual.
+        for panel in &self.panels {
+            let Some(shown) = panel.folder() else {
+                continue;
+            };
+            if shown.equal(&transfer.dest_dir) || transfer.folder.as_ref().is_some_and(|from| shown.equal(from)) {
+                panel.reread();
+            } else {
+                panel.reread_if_unwatched();
+            }
+        }
 
         // In the panel the files came from, the marks of the files that were
         // acted on go (others marked meanwhile stay), and if the file under

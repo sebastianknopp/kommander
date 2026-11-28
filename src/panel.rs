@@ -1415,15 +1415,19 @@ impl Panel {
     }
 
     /// Reads the shown folder again in the background, quietly, even if it
-    /// is watched: GTK's listing hears of a file being added, but not of it
-    /// growing afterwards, so a file written in place (an archive) would
-    /// keep the size it had when it appeared.
+    /// is watched; after Kommander itself changed it (a copy, move or
+    /// archive ended). GTK's listing hears of a file being added, but not
+    /// of it growing afterwards, so a file written in place would keep the
+    /// size it had when it appeared; and a watch can miss a file outright
+    /// (a folder another tool made or replaced). The listing is swapped
+    /// only if something differs (`Reread::Check`), so nothing flickers
+    /// when GTK had it right.
     pub fn reread(self: &Rc<Self>) {
         if self.pending.borrow().is_some() || self.unreachable.get() {
             return;
         }
         if let Some(listing) = self.shown() {
-            self.read_again(&listing.folder(), self.trip.get(), Reread::Quiet);
+            self.read_again(&listing.folder(), self.trip.get(), Reread::Check);
         }
     }
 
