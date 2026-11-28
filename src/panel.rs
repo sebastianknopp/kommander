@@ -40,6 +40,7 @@ use crate::report::{self, Problem};
 use crate::settings::{Look, Sort, SortColumn};
 use crate::start::Target;
 use crate::theme;
+use crate::watch::{Change, FolderWatch};
 
 /// After this long without the new folder ready, the panel goes into it
 /// and shows a spinner; folders read faster never show one.
@@ -47,6 +48,19 @@ const SPINNER_AFTER: Duration = Duration::from_millis(300);
 
 /// An unreachable panel tries again of its own accord at most this often.
 const AUTO_TRY_GAP: Duration = Duration::from_secs(2);
+/// How soon a folder is looked at again after a file in it was written to
+/// the end (at least; longer after slow reads, see `check_soon`).
+const CHECK_SOON: Duration = Duration::from_secs(1);
+/// How long after a file appeared GTK's listing should have it; if not,
+/// the folder is read again (`Change::Appeared`).
+const LOOK_FOR_NEW_FILE: Duration = Duration::from_millis(1500);
+/// How long after a sign that the shown folder went away it is looked at.
+const SETTLE: Duration = Duration::from_millis(300);
+/// How long a renamed file's mark waits for it to show under its new name.
+const PENDING_MARK_FOR: Duration = Duration::from_secs(3);
+/// How long after leaving a vanished folder a move Kommander made can
+/// still take the panel to its new place (`moved`).
+const GONE_RECENTLY: Duration = Duration::from_secs(10);
 
 /// How long after its share was disconnected a panel connects it again
 /// (gvfs takes a moment to let go of it).
@@ -121,6 +135,18 @@ pub struct Panel {
     /// When the shown folder was last read, and how long that took (zero
     /// if unknown); `check_share` waits longer after slow reads.
     last_read: Cell<Option<(Instant, Duration)>>,
+    /// Watches the shown local folder for what GTK's listing misses
+    /// (watch.rs): files written to the end, renamed, or not picked up,
+    /// and the folder itself going away.
+    watch: RefCell<Option<FolderWatch>>,
+    /// A look at the shown folder is due shortly (`check_soon`).
+    check_timer: RefCell<Option<glib::SourceId>>,
+    /// The folder the panel left because it was gone (deleted or moved
+    /// away), so that a move Kommander made can still lead to its new place.
+    gone_from: RefCell<Option<(gio::File, Instant)>>,
+    /// Marks waiting for a renamed file to show under its new name (by
+    /// address), and until when.
+    pending_marks: RefCell<Vec<(String, Instant)>>,
     /// The panel is waiting for a slow folder: it shows the spinner and
     /// the folder on its way in the path strip (see `show_waiting`).
     waiting: Cell<bool>,
@@ -451,6 +477,10 @@ impl Panel {
             trip: Cell::new(0),
             refresh: RefCell::default(),
             last_read: Cell::new(None),
+            watch: RefCell::default(),
+            check_timer: RefCell::default(),
+            gone_from: RefCell::default(),
+            pending_marks: RefCell::default(),
             waiting: Cell::new(false),
             scrolled,
             unreachable_page,
@@ -647,6 +677,7 @@ impl Panel {
         let weak = Rc::downgrade(self);
         self.selection.connect_items_changed(move |_, _, _, _| {
             if let Some(panel) = weak.upgrade() {
+                panel.place_pending_marks();
                 panel.forget_vanished_marks();
                 panel.update_status();
                 panel.place_pending_cursor();
@@ -1300,6 +1331,8 @@ impl Panel {
         }
         self.listing.replace(Some(listing.clone()));
         self.last_read.set(Some((Instant::now(), Duration::ZERO)));
+        self.pending_marks.borrow_mut().clear();
+        self.watch_shown();
         self.visible.set_model(Some(listing.model()));
         self.look_up_types(listing);
         self.place_cursor(cursor_on);
@@ -1431,6 +1464,218 @@ impl Panel {
         }
     }
 
+    // --- Changes on disk GTK's listing misses (see watch.rs) ---
+
+    /// Watches the shown folder, if it is a local one GTK watches too;
+    /// keeps the watch if it is already on that folder.
+    fn watch_shown(self: &Rc<Self>) {
+        let Some(folder) = self.shown().map(|listing| listing.folder()).filter(|folder| folder.is_native())
+        else {
+            self.watch.replace(None);
+            return;
+        };
+        if self.watch.borrow().as_ref().is_some_and(|watch| watch.folder().equal(&folder)) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let watched = folder.clone();
+        let watch = FolderWatch::new(&folder, move |change| {
+            if let Some(panel) = weak.upgrade()
+                && panel.shown().is_some_and(|shown| shown.folder().equal(&watched))
+            {
+                panel.changed_on_disk(change);
+            }
+        });
+        self.watch.replace(watch);
+    }
+
+    fn changed_on_disk(self: &Rc<Self>, change: Change) {
+        match change {
+            // Written to the end (a download, a copy): GTK's listing kept
+            // the size it had when the file appeared.
+            Change::Written(_) => self.check_soon(),
+            // GTK's listing drops a new file whose details it can't read
+            // at that moment; look again if it is still missing.
+            Change::Appeared(name) => {
+                let weak = Rc::downgrade(self);
+                let trip = self.trip.get();
+                glib::timeout_add_local_once(LOOK_FOR_NEW_FILE, move || {
+                    if let Some(panel) = weak.upgrade()
+                        && panel.trip.get() == trip
+                        && panel.shown().is_some_and(|shown| !shown.has_name(&name))
+                    {
+                        panel.check_soon();
+                    }
+                });
+            }
+            // GTK's listing makes a renamed file gone + new: the cursor and
+            // marks follow it to its new name instead. (This runs before
+            // GTK's listing changes: it first reads the renamed file.)
+            Change::Renamed { from, to } => {
+                if self.cursor_entry().is_some_and(|info| info.name() == from) {
+                    self.put_cursor_on(to.clone());
+                }
+                if let Some(folder) = self.shown().map(|shown| shown.folder()) {
+                    let (old, new) = (folder.child(&from).uri(), folder.child(&to).uri());
+                    if self.marked.marks.borrow().contains(&old) {
+                        let until = Instant::now() + PENDING_MARK_FOR;
+                        self.pending_marks.borrow_mut().push((new.into(), until));
+                    }
+                }
+            }
+            Change::FolderMoved(to) => self.follow_folder(&to),
+            // A moment later: a folder deleted and made anew at once (as
+            // sync tools and scripts do) is then already back.
+            Change::FolderChanged => {
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_local_once(SETTLE, move || {
+                    if let Some(panel) = weak.upgrade() {
+                        panel.verify_folder();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Looks at the shown folder again shortly, if nothing is due already;
+    /// later after slow reads (`check_due`), so a folder being written to
+    /// all the time is not read over and over.
+    fn check_soon(self: &Rc<Self>) {
+        if self.check_timer.borrow().is_some() {
+            return;
+        }
+        let wait = match self.last_read.get() {
+            Some((at, took)) => CHECK_SOON.max(took * 20).saturating_sub(at.elapsed()).max(CHECK_SOON),
+            None => CHECK_SOON,
+        };
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(wait, move || {
+            if let Some(panel) = weak.upgrade() {
+                panel.check_timer.replace(None);
+                panel.reread();
+            }
+        });
+        self.check_timer.replace(Some(timer));
+    }
+
+    /// Marks a renamed file under its new name once it shows there.
+    fn place_pending_marks(&self) {
+        if self.pending_marks.borrow().is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let present: HashSet<String> = (0..self.selection.n_items())
+            .filter_map(|i| self.entry(i))
+            .filter_map(|info| entry_uri(&info))
+            .collect();
+        let mut arrived = Vec::new();
+        self.pending_marks.borrow_mut().retain(|(uri, until)| {
+            if present.contains(uri) {
+                arrived.push(uri.clone());
+                false
+            } else {
+                *until > now
+            }
+        });
+        if !arrived.is_empty() {
+            self.marked.marks.borrow_mut().mark_all(arrived);
+            self.marked.show_all();
+            self.update_status();
+        }
+    }
+
+    /// Whether the shown local folder is still there and still the same
+    /// (after a sign that it may not be, or when the window comes back to
+    /// the front: a folder above it may have gone, which no watch tells).
+    /// Gone: to the nearest folder that still exists; replaced by another
+    /// of that name: that one is read afresh.
+    pub fn verify_folder(self: &Rc<Self>) {
+        if self.pending.borrow().is_some() || self.unreachable.get() {
+            return;
+        }
+        let Some(listing) = self.shown().filter(|listing| listing.folder().is_native()) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let trip = self.trip.get();
+        glib::spawn_future_local(async move {
+            if listing.is_current().await {
+                return;
+            }
+            let folder = listing.folder();
+            let still_a_folder = file_type_of(&folder).await == gio::FileType::Directory;
+            let Some(panel) = weak.upgrade().filter(|panel| panel.trip.get() == trip) else {
+                return;
+            };
+            if still_a_folder {
+                let cursor = panel.cursor_entry().map(|info| info.name());
+                panel.listings.forget(&folder);
+                panel.travel(&folder, cursor, true);
+            } else {
+                panel.leave_gone_folder(&folder);
+            }
+        });
+    }
+
+    /// The shown folder is gone (deleted, or moved where no watch could
+    /// follow): goes to the nearest folder above it that still exists, and
+    /// says so in the path strip, as GNOME Files goes there too.
+    fn leave_gone_folder(self: &Rc<Self>, folder: &gio::File) {
+        let weak = Rc::downgrade(self);
+        let trip = self.trip.get();
+        let folder = folder.clone();
+        glib::spawn_future_local(async move {
+            let mut above = folder.parent();
+            while let Some(candidate) = above.clone() {
+                if file_type_of(&candidate).await == gio::FileType::Directory {
+                    break;
+                }
+                above = candidate.parent();
+            }
+            let Some(panel) = weak.upgrade().filter(|panel| panel.trip.get() == trip) else {
+                return;
+            };
+            let target = above.unwrap_or_else(|| gio::File::for_path(glib::home_dir()));
+            panel.listings.forget_under(&folder);
+            panel.open(&target, None);
+            panel.gone_from.replace(Some((folder.clone(), Instant::now())));
+            panel.path_bar.flash(&dialogs::folder_gone(&display_name_of(&folder)));
+        });
+    }
+
+    /// The shown folder was renamed or moved to `to` (by another program,
+    /// or in the other panel): the panel goes along, the cursor staying on
+    /// its file, as GNOME Files's views follow a moved folder.
+    pub fn follow_folder(self: &Rc<Self>, to: &gio::File) {
+        let Some(folder) = self.shown().map(|shown| shown.folder()) else {
+            return;
+        };
+        let cursor = self.cursor_entry().map(|info| info.name());
+        self.listings.forget_under(&folder);
+        self.travel(to, cursor, true);
+    }
+
+    /// Kommander moved `from` to `to`: a panel showing it, or a folder
+    /// inside it, goes to its new place, also one that already left it
+    /// because it was gone (`gone_from`).
+    pub fn moved(self: &Rc<Self>, from: &gio::File, to: &gio::File) {
+        // Left only just now: the move that took the folder away is this one.
+        let gone = self.gone_from.borrow().clone().filter(|(_, when)| when.elapsed() < GONE_RECENTLY);
+        let Some(was) = gone.map(|(folder, _)| folder).or_else(|| self.shown().map(|shown| shown.folder())) else {
+            return;
+        };
+        let now = if was.equal(from) {
+            to.clone()
+        } else if let Some(inside) = from.relative_path(&was) {
+            to.resolve_relative_path(inside)
+        } else {
+            return;
+        };
+        self.gone_from.replace(None);
+        self.listings.forget_under(from);
+        self.travel(&now, None, true);
+    }
+
     /// Reload (Ctrl+R): reads the shown folder again in the background and
     /// swaps it in when ready, cursor and marks staying where they are.
     /// For what others changed on a network share, which tells nobody.
@@ -1496,6 +1741,12 @@ impl Panel {
                 return;
             }
             self.clear_unreachable();
+            // The folder is gone (deleted from another computer, say):
+            // to the nearest one that still exists, as for a local folder.
+            if error.matches(gio::IOErrorEnum::NotFound) {
+                self.leave_gone_folder(&folder);
+                return;
+            }
             if why != Reread::Quiet && why != Reread::Check {
                 let name = folder.basename().map_or_else(
                     || folder.parse_name().to_string(),
@@ -2685,6 +2936,19 @@ pub fn entry_file(info: &gio::FileInfo) -> Option<gio::File> {
 }
 
 /// The URI marks are kept by.
+/// A file's type, asked without blocking; Unknown if it can't be read
+/// (gone).
+async fn file_type_of(file: &gio::File) -> gio::FileType {
+    file.query_info_future(gio::FILE_ATTRIBUTE_STANDARD_TYPE, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT)
+        .await
+        .map_or(gio::FileType::Unknown, |info| info.file_type())
+}
+
+/// A folder's name as shown (its address for a root).
+fn display_name_of(folder: &gio::File) -> String {
+    folder.basename().map_or_else(|| folder.parse_name().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 fn entry_uri(info: &gio::FileInfo) -> Option<String> {
     entry_file(info).map(|file| file.uri().into())
 }

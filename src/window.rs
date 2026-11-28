@@ -1577,12 +1577,34 @@ impl State {
     /// shows at once (see `Panel::reread_if_unwatched`).
     /// Looks again at the share folders in the panels on screen whose last
     /// read is older than `min_age` (see `build`).
+    /// Also makes sure local folders on screen are still there: one
+    /// above may have been deleted or renamed, which no watch reports.
     fn check_shares(&self, min_age: Duration) {
         for (panel, slot) in self.panels.iter().zip(&self.slots) {
             if slot.is_visible() {
                 panel.check_share(min_age);
+                panel.verify_folder();
             }
         }
+    }
+
+    /// While a copy or move runs, a panel showing its destination share
+    /// fills in as files arrive (a local one does by itself): at most
+    /// every few seconds, and only after another file has arrived.
+    fn fill_in(&self, id: JobId, progress: &crate::ops::transfer::Progress) {
+        let transfers = self.transfers.borrow();
+        let Some(transfer) = transfers.get(&id) else {
+            return;
+        };
+        if progress.files_done <= transfer.files_seen.get() {
+            return;
+        }
+        for panel in &self.panels {
+            if panel.folder().is_some_and(|shown| shown.equal(&transfer.dest_dir)) {
+                panel.check_share(FILL_IN_EVERY);
+            }
+        }
+        transfer.files_seen.set(progress.files_done);
     }
 
     fn reread_unwatched(&self) {
@@ -1912,6 +1934,9 @@ struct Transfer {
     /// The file the cursor was on, and where it goes if that one moves away.
     cursor: Option<gio::File>,
     neighbour: Option<PathBuf>,
+    /// How many files had arrived when the destination was last looked
+    /// at while the job ran (`fill_in`).
+    files_seen: Cell<u64>,
 }
 
 /// The details of a copy or move that did not go through completely: the
@@ -2060,6 +2085,7 @@ fn confirm_transfer_then(
                 .and_then(|panel| panel.cursor_entry())
                 .and_then(|info| entry_file(&info)),
             neighbour: origin.as_ref().and_then(|panel| panel.neighbour_after(&sources)),
+            files_seen: Cell::new(0),
         };
         state.transfers.borrow_mut().insert(id, transfer);
         then();
@@ -2336,7 +2362,10 @@ impl State {
     fn on_job_event(self: &Rc<Self>, event: jobs::Event) {
         match event {
             jobs::Event::Started(id) => self.operations.started(id),
-            jobs::Event::Progress(id, progress) => self.operations.update(id, &progress),
+            jobs::Event::Progress(id, progress) => {
+                self.operations.update(id, &progress);
+                self.fill_in(id, &progress);
+            }
             jobs::Event::Conflict(id, conflict, reply) => self.ask_conflict(id, &conflict, reply),
             jobs::Event::Finished { id, outcome: jobs::Outcome::Transfer { summary, gone } } => {
                 self.transfer_finished(id, &summary, &gone)
@@ -2402,6 +2431,20 @@ impl State {
             self.toast(&text);
         } else {
             self.report(transfer_problem(&text, &transfer, summary));
+        }
+
+        // A panel in a folder that was moved (or inside one) goes to its
+        // new place, as GNOME Files's views follow a moved folder. The
+        // moved items keep their names unless a clash renamed them.
+        if transfer.kind == Kind::Move {
+            for source in &transfer.sources {
+                let name = source.basename();
+                if let Some(dest) = summary.done.iter().find(|dest| dest.basename() == name) {
+                    for panel in &self.panels {
+                        panel.moved(source, dest);
+                    }
+                }
+            }
         }
 
         // The panels showing where the files went or came from read it
@@ -2528,6 +2571,8 @@ impl State {
 /// is in front, and how old their last read must be when it comes back.
 const SHARE_CHECK_EVERY: Duration = Duration::from_secs(30);
 const SHARE_CHECK_ON_RETURN: Duration = Duration::from_secs(10);
+/// How often a destination share fills in while a copy into it runs.
+const FILL_IN_EVERY: Duration = Duration::from_secs(3);
 
 const DEVELOPER: &str = "Sebastian Knopp";
 

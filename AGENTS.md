@@ -136,6 +136,21 @@ Module map (`src/`):
   one only if something is new, gone or changed; no pill, no toast. The
   owner asked for it sparing; keep it so. Timer and trigger are in
   `window.rs` (`SHARE_CHECK_EVERY`, `check_shares`).
+  What GTK's listing misses on local folders comes from `watch.rs`
+  (`watch_shown`, `changed_on_disk`), as GNOME Files does it: a file
+  written to the end gets the folder looked at again (`check_soon`, at
+  most every second, longer after slow reads); a new file GTK did not
+  pick up within 1.5 s, the same; a file renamed by another program keeps
+  the cursor and its mark (`pending_marks`); the shown folder deleted or
+  moved where it can't be followed → the nearest folder above that
+  exists, pill "“X” is no longer there" (`leave_gone_folder`; on shares
+  when a read says NotFound); renamed → the panel follows
+  (`follow_folder`); deleted and made anew → read afresh
+  (`verify_folder`, also when the window comes back to the front, for a
+  folder above that went). A folder Kommander moves takes the panels
+  showing it (or a folder inside) along (`Panel::moved`, from
+  `transfer_finished`); a share being copied into fills in while the copy
+  runs (`window.rs` `fill_in`, at most every 3 s).
 - `listings.rs` — one folder's listing (read in the background), the
   recently visited folders both panels share (local ones kept up to date by
   GTK, others read again on return), and file icons by name (no file is
@@ -220,6 +235,9 @@ Module map (`src/`):
   as a fallback, untested). Not the process started is followed but the
   next window, because editors like Sublime hand the file to a running
   copy.
+- `watch.rs` — watches the shown local folder beside GTK's listing, and
+  its parent, and says what happened (`Change`: written, appeared,
+  renamed, folder moved, folder changed; tested); the panel acts on it.
 - `dnd.rs` — drag-and-drop rules (copy or move, where it lands), tested.
 - `jobs.rs` — runs copy/move requests and archive requests (`Task`) one
   after another on a worker thread and passes events back to the main

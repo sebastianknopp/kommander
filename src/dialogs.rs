@@ -624,6 +624,13 @@ pub fn unreachable_target(server: &str) -> String {
     format!("“{server}” can’t be reached right now")
 }
 
+/// The pill in the path strip after the shown folder vanished (deleted,
+/// or moved where it can't be followed) and the panel went up to the
+/// nearest folder that still exists.
+pub fn folder_gone(name: &str) -> String {
+    format!("“{name}” is no longer there")
+}
+
 /// The toast when Ctrl+R could not read the folder again.
 pub fn could_not_reload(name: &str, reason: &str) -> String {
     format!("Could not read “{name}” again: {reason}")
@@ -1237,6 +1244,11 @@ pub fn confirm_quit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vanished_folder_is_named() {
+        assert_eq!(folder_gone("Revolut"), "“Revolut” is no longer there");
+    }
 
     #[test]
     fn still_open_says_what_to_do() {

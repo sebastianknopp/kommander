@@ -26,6 +26,7 @@ mod sidebar;
 mod split;
 mod start;
 mod theme;
+mod watch;
 mod window;
 
 use adw::prelude::*;
