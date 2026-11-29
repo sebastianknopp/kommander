@@ -2200,7 +2200,17 @@ impl Panel {
                 Ok(info) => info,
                 Err(error) => return failed(problem, &error),
             };
-            let content_type = info.content_type().map(|kind| kind.to_string()).unwrap_or_default();
+            // A share may not tell (a file still being written or held
+            // elsewhere): then the name says it, as in the preview and
+            // Open With.
+            let content_type = info
+                .content_type()
+                .map(|kind| kind.to_string())
+                .filter(|kind| !kind.is_empty())
+                .unwrap_or_else(|| {
+                    let name = file.basename().unwrap_or_default();
+                    gio::content_type_guess(Some(name), None::<&[u8]>).0.to_string()
+                });
             let problem = problem.fact(label::CONTENT_TYPE, &content_type);
             let Some(app) = gio::AppInfo::default_for_type(&content_type, false) else {
                 let error = glib::Error::new(gio::IOErrorEnum::NotFound, dialogs::NO_APP_FOR_KIND);
