@@ -250,8 +250,8 @@ Module map (`src/`):
   job ends, the panels showing its source or destination read it again
   even where watched (`Panel::reread`, swapped only if something differs):
   GTK's watching ignores files growing and can miss a file outright.
-- `ops/mod.rs` — small async GIO operations: new folder, rename, trash,
-  delete, restore from trash.
+- `ops/mod.rs` — small async GIO operations: new folder, new file, rename,
+  trash, delete, restore from trash.
 - `ops/transfer.rs` — the copy/move engine (blocking GIO on the worker).
 - `ops/archive.rs` — Compress… and Extract Here (right-click menu only):
   making a .zip and unpacking one, with the `zip` crate over GIO streams

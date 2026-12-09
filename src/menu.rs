@@ -7,8 +7,8 @@
 // then the clipboard and transfers (Nautilus: Cut, Copy, Move to…, Copy
 // to…), then renaming, Paste Into Folder and deleting, then Extract Here
 // and Compress… (Nautilus has them after renaming); on empty space New
-// Folder and the terminal, then Paste. Copy Path (as text) sits with the
-// clipboard items. Items show the key that does the same
+// Folder, New Text File and the terminal, then Paste. Copy Path (as text)
+// sits with the clipboard items. Items show the key that does the same
 // from the keyboard. The items run through the window (see window.rs,
 // `run_command`), the same way as their keys.
 
@@ -43,13 +43,15 @@ pub enum Command {
     Delete,
     AddFavourite,
     NewFolder,
+    /// An empty text file in the panel's folder (asks for its name).
+    NewTextFile,
     /// Pack the files acted on into a .zip (asks for its name).
     Compress,
     /// Unpack the .zip files acted on next to them.
     Extract,
 }
 
-const COMMANDS: [Command; 19] = [
+const COMMANDS: [Command; 20] = [
     Command::Open,
     Command::OpenWith,
     Command::Preview,
@@ -67,6 +69,7 @@ const COMMANDS: [Command; 19] = [
     Command::Delete,
     Command::AddFavourite,
     Command::NewFolder,
+    Command::NewTextFile,
     Command::Compress,
     Command::Extract,
 ];
@@ -92,6 +95,7 @@ impl Command {
             Command::Delete => "delete",
             Command::AddFavourite => "add-favourite",
             Command::NewFolder => "new-folder",
+            Command::NewTextFile => "new-text-file",
             Command::Compress => "compress",
             Command::Extract => "extract",
         }
@@ -185,6 +189,7 @@ pub fn sections(context: &Context) -> Vec<Vec<Item>> {
     if context.on == On::Background {
         sections.push(vec![
             item("New _Folder…", NewFolder, Some("F7")),
+            item("New Te_xt File…", NewTextFile, None),
             item("Open Termi_nal Here", Terminal, Some("<Shift>F4")),
         ]);
         // No key shown: Ctrl+Shift+C copies the path of the file under
@@ -411,7 +416,7 @@ mod tests {
         assert_eq!(
             labels(context),
             [
-                vec!["New _Folder…", "Open Termi_nal Here"],
+                vec!["New _Folder…", "New Te_xt File…", "Open Termi_nal Here"],
                 vec!["_Paste", "Copy Pa_th"],
                 vec!["_Reload", "Show _Hidden Files"],
             ]
@@ -421,7 +426,15 @@ mod tests {
             sections(&context).into_iter().flatten().map(|item| item.action).collect();
         assert_eq!(
             actions,
-            ["ctx.new-folder", "ctx.terminal", "ctx.paste", "ctx.copy-path", "win.reload", "win.show-hidden"]
+            [
+                "ctx.new-folder",
+                "ctx.new-text-file",
+                "ctx.terminal",
+                "ctx.paste",
+                "ctx.copy-path",
+                "win.reload",
+                "win.show-hidden"
+            ]
         );
     }
 

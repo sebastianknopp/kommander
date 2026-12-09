@@ -1679,6 +1679,41 @@ fn new_folder(state: &Rc<State>, panel: &Rc<Panel>) {
     });
 }
 
+/// The right-click menu's New Text File… (on empty space or ".."; no key):
+/// asks for a name and creates an empty file of it in the panel's folder,
+/// then puts the cursor on it, as New Folder does.
+fn new_text_file(state: &Rc<State>, panel: &Rc<Panel>) {
+    if refused_in_network(state, panel) {
+        return;
+    }
+    let Some(folder) = panel.folder() else {
+        return;
+    };
+    let (parent, existing) = (state.panels_box.clone(), panel.names());
+    let state = state.clone();
+    let panel = panel.clone();
+    dialogs::new_text_file(&parent, existing, move |name| {
+        let (state, panel, folder) = (state.clone(), panel.clone(), folder.clone());
+        glib::spawn_future_local(async move {
+            let made = ops::make_file(&folder, &name).await;
+            state.reread_unwatched();
+            match made {
+                Ok(created) => if_showing(&panel, &Some(folder), |panel| {
+                    panel.put_cursor_on(created.basename().unwrap_or_default())
+                }),
+                Err(error) => {
+                    let summary = format!("Could not create “{name}”: {}", dialogs::reason(&error));
+                    state.report(
+                        Problem::new(&summary, &dialogs::attempt::new_file(&name))
+                            .file(label::FOLDER, &folder)
+                            .error(&error),
+                    )
+                }
+            }
+        });
+    });
+}
+
 /// F2: renames the file under the cursor (never the marked files).
 fn rename(state: &Rc<State>, panel: &Rc<Panel>) {
     if refused_in_network(state, panel) {
@@ -2221,6 +2256,7 @@ fn run_command(state: &Rc<State>, panel: &Rc<Panel>, target: &MenuTarget, comman
             }
         },
         Command::NewFolder => new_folder(state, panel),
+        Command::NewTextFile => new_text_file(state, panel),
         Command::Compress => {
             let single_is_folder = target.entry.as_ref().is_some_and(|info| info.file_type() == gio::FileType::Directory);
             compress(state, panel, files, single_is_folder)

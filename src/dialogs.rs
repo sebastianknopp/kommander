@@ -1,6 +1,6 @@
-// The dialogs of the file operations (New Folder, Rename, Move to Trash,
-// Delete Permanently, Copy and Move with their name clash question,
-// Compress…) and the wording of their messages.
+// The dialogs of the file operations (New Folder, New Text File, Rename,
+// Move to Trash, Delete Permanently, Copy and Move with their name clash
+// question, Compress…) and the wording of their messages.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Name checks, their messages and the preselected part of a name follow
@@ -322,6 +322,18 @@ pub fn suggested_archive(names: &[String], single_is_folder: bool, taken: impl F
     let mut number = 2;
     while taken(&name) {
         name = format!("{stem} ({number}).zip");
+        number += 1;
+    }
+    name
+}
+
+/// The name New Text File… suggests: "New Text File.txt", numbered while
+/// `taken` ("New Text File (2).txt"), as `suggested_archive` does.
+pub fn suggested_text_file(taken: impl Fn(&str) -> bool) -> String {
+    let mut name = "New Text File.txt".to_string();
+    let mut number = 2;
+    while taken(&name) {
+        name = format!("New Text File ({number}).txt");
         number += 1;
     }
     name
@@ -809,6 +821,10 @@ pub mod attempt {
         format!("Create the folder “{name}”")
     }
 
+    pub fn new_file(name: &str) -> String {
+        format!("Create the file “{name}”")
+    }
+
     pub fn rename(old: &str, new: &str) -> String {
         format!("Rename “{old}” to “{new}”")
     }
@@ -873,6 +889,32 @@ pub fn new_folder(
             accept: "Create",
             name: "",
             is_folder: true,
+            current: None,
+        },
+        existing,
+        on_create,
+    );
+}
+
+/// Asks for the name of a new, empty text file (the right-click menu's New
+/// Text File…), starting with "New Text File.txt", its name part selected.
+/// The name is used as typed: no ".txt" is forced on, since the user may
+/// want another ending ("notes.md") or none ("LICENSE"). `existing` are the
+/// names already in the folder; `on_create` gets the name.
+pub fn new_text_file(
+    parent: &impl IsA<gtk::Widget>,
+    existing: HashSet<String>,
+    on_create: impl Fn(String) + 'static,
+) {
+    let suggested = suggested_text_file(|name| existing.contains(name));
+    name_dialog(
+        parent,
+        NameDialog {
+            heading: "New Text File",
+            entry_title: "File Name",
+            accept: "Create",
+            name: &suggested,
+            is_folder: false,
             current: None,
         },
         existing,
@@ -1276,6 +1318,10 @@ mod tests {
         let taken = |name: &str| ["Archive.zip", "Archive (2).zip"].contains(&name);
         assert_eq!(suggested_archive(&three, false, taken), "Archive (3).zip");
 
+        assert_eq!(suggested_text_file(free), "New Text File.txt");
+        let taken = |name: &str| ["New Text File.txt", "New Text File (2).txt"].contains(&name);
+        assert_eq!(suggested_text_file(taken), "New Text File (3).txt");
+
         assert_eq!(archive_file_name("Photos"), "Photos.zip");
         assert_eq!(archive_file_name("Photos.ZIP"), "Photos.ZIP");
 
@@ -1323,6 +1369,7 @@ mod tests {
     fn error_detail_wording() {
         let one = ["a.txt".to_string()];
         let three: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(attempt::new_file("notes.txt"), "Create the file “notes.txt”");
         assert_eq!(attempt::rename("a", "b"), "Rename “a” to “b”");
         assert_eq!(attempt::trash(&three), "Move 3 files to the trash");
         assert_eq!(attempt::delete(&one), "Delete “a.txt” permanently");

@@ -26,6 +26,16 @@ pub async fn make_folder(parent: &gio::File, name: &str) -> Result<gio::File, gl
     Ok(folder)
 }
 
+/// Creates the empty file `name` inside `parent` and returns it. It never
+/// replaces anything: if something of that name is already there, GIO's
+/// `create` fails with `Exists` and the existing file stays as it was.
+pub async fn make_file(parent: &gio::File, name: &str) -> Result<gio::File, glib::Error> {
+    let file = parent.child(name);
+    let stream = file.create_future(gio::FileCreateFlags::NONE, PRIORITY).await?;
+    stream.close_future(PRIORITY).await?;
+    Ok(file)
+}
+
 /// Gives `file` the new name `name` and returns the renamed file.
 pub async fn rename(file: &gio::File, name: &str) -> Result<gio::File, glib::Error> {
     file.set_display_name_future(name, PRIORITY).await
@@ -229,6 +239,21 @@ mod tests {
         let renamed = block_on(rename(&folder, "Renamed")).unwrap();
         assert_eq!(renamed.path().unwrap(), dir.join("Renamed"));
         assert!(!dir.join("New").exists());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn make_file_never_replaces() {
+        let dir = temp_folder("mkfile");
+        let parent = gio::File::for_path(&dir);
+        let file = block_on(make_file(&parent, "New Text File.txt")).unwrap();
+        assert_eq!(file.path().unwrap(), dir.join("New Text File.txt"));
+        assert_eq!(std::fs::read(dir.join("New Text File.txt")).unwrap(), b"");
+        // A file of that name with something in it is left alone.
+        std::fs::write(dir.join("New Text File.txt"), "keep me").unwrap();
+        let error = block_on(make_file(&parent, "New Text File.txt")).unwrap_err();
+        assert!(error.matches(gio::IOErrorEnum::Exists));
+        assert_eq!(std::fs::read_to_string(dir.join("New Text File.txt")).unwrap(), "keep me");
         cleanup(&dir);
     }
 
