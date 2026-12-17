@@ -94,6 +94,15 @@ Module map (`src/`):
   active panel's place (`preview_in_place`): the list has no focus then
   and `in_place_preview_key` steers it (Up/Down move its cursor, Escape
   or F3 closes, Tab flips).
+- `hold.rs` — the pace of a held Up or Down. The system's repeats (on
+  Omarchy 40 a second after 250 ms) are too fast for a list, so
+  `window.rs`'s key handler drops those that come too soon (`Hold::press`,
+  tested): the first is let through 400 ms after the key went down, then
+  20 a second (every other one of Omarchy's; the owner found 13 too
+  slow), by counting the system's repeats, not by a timer of
+  its own; a keyboard set slower keeps its pace; a press with no release
+  before it counts as a repeat. Up and Down stop at the first and last
+  row (GTK's list does that itself).
 - `panel.rs` — one panel: breadcrumbs, file list (sorting: names as in the Mac Finder, symbols before numbers
   before letters, `name_key`, tested; hidden files,
   ".." row), status line, type-to-search, marking, drag source and drop.

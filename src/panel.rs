@@ -1080,29 +1080,6 @@ impl Panel {
         }
     }
 
-    /// Up on the first row jumps to the last, Down on the last row to the
-    /// first. Returns false (and does nothing) anywhere else, so the list's
-    /// own Up and Down take over.
-    pub fn wrap_cursor(&self, down: bool) -> bool {
-        let count = self.selection.n_items();
-        let position = self.selection.selected();
-        if count < 2 || position == gtk::INVALID_LIST_POSITION {
-            return false;
-        }
-        let target = match (down, position) {
-            (true, last) if last + 1 == count => 0,
-            (false, 0) => count - 1,
-            _ => return false,
-        };
-        self.column_view.scroll_to(
-            target,
-            None,
-            gtk::ListScrollFlags::SELECT | gtk::ListScrollFlags::FOCUS,
-            None,
-        );
-        true
-    }
-
     /// Moves the cursor one row down or up, stopping at the ends, without
     /// giving the list the focus: for the preview that takes the list's
     /// place in a narrow window in single-panel mode (window.rs), which

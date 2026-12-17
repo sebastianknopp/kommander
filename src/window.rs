@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -672,7 +672,9 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let window_state = state.clone();
     let window_weak = window.downgrade();
-    keys.connect_key_pressed(move |controller, key, _, modifiers| {
+    let hold = Rc::new(RefCell::new(crate::hold::Hold::default()));
+    let pressed_hold = hold.clone();
+    keys.connect_key_pressed(move |controller, key, keycode, modifiers| {
         // Dialogs live inside the window; leave their keys alone. So do
         // popovers (menus, the operations list): their keys pass through
         // here too, but come from a surface of their own.
@@ -693,6 +695,16 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
         // the text.
         if panel.is_typing_path() {
             return panel.location_key(key, modifiers);
+        }
+        // A held Up or Down moves at Kommander's own pace (see hold.rs) in
+        // whatever list has the keys: the file list, the favourites, the
+        // search's matches, the preview standing in the list's place.
+        // Dialogs, menus and the path field never get here, so text keeps
+        // the system's repeat.
+        if matches!(key, gdk::Key::Up | gdk::Key::KP_Up | gdk::Key::Down | gdk::Key::KP_Down)
+            && !pressed_hold.borrow_mut().press(keycode, Instant::now())
+        {
+            return glib::Propagation::Stop;
         }
         // Ctrl+L: type a path, as in GNOME Files (also from the sidebar).
         if modifiers & !gdk::ModifierType::LOCK_MASK == gdk::ModifierType::CONTROL_MASK
@@ -877,18 +889,9 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
             }
             _ => {}
         }
-        // At the top or bottom of the list the cursor comes out on the other
-        // side; everywhere else the list moves it itself.
-        if !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-            let wrapped = match key {
-                gdk::Key::Down | gdk::Key::KP_Down => panel.wrap_cursor(true),
-                gdk::Key::Up | gdk::Key::KP_Up => panel.wrap_cursor(false),
-                _ => false,
-            };
-            if wrapped {
-                return glib::Propagation::Stop;
-            }
-        }
+        // Up and Down stop at the first and last row, as in Nimble Commander
+        // and GNOME Files: GTK's list does that itself (its move binding does
+        // nothing at the ends), so nothing is needed here.
         if key == gdk::Key::BackSpace && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
             panel.open_parent();
             return glib::Propagation::Stop;
@@ -938,6 +941,9 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
         }
         glib::Propagation::Proceed
     });
+    // Always noted, whatever has the keys: a missed release would make the
+    // next press look like a repeat.
+    keys.connect_key_released(move |_, _, keycode, _| hold.borrow_mut().release(keycode));
     window.add_controller(keys);
 
     // Nothing may still be playing when the program ends.

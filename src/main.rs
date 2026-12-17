@@ -6,6 +6,7 @@ mod dialogs;
 mod dnd;
 mod editor;
 mod fkeybar;
+mod hold;
 mod jobs;
 mod layout;
 mod listings;
