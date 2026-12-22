@@ -470,6 +470,35 @@ paned.panels-split > separator {
   background-color: var(--om-selected);
 }
 
+/* The quick folder's stack (stack.rs): every row a card of its own, as the
+ * shell's menu card: flat, square, a 1px line; the cursor the selected
+ * state, laid over the card's colour (nothing is behind a row). */
+popover.stack > contents {
+  border: none;
+}
+
+popover.stack .stack-row,
+popover.stack .stack-note {
+  margin: 3px 0 0 0;
+  padding: 5px 10px;
+  border-radius: 0;
+  background-color: var(--popover-bg-color);
+  box-shadow: inset 0 0 0 1px var(--om-card-line);
+}
+
+popover.stack .stack-row:focus,
+popover.stack .stack-row:focus:hover,
+popover.stack .stack-row:focus:active,
+popover.stack .stack-row.has-menu {
+  background-color: color-mix(in srgb, var(--window-fg-color) 18%, var(--popover-bg-color));
+  color: var(--accent-color);
+  box-shadow: inset 0 0 0 1px var(--om-card-line);
+}
+
+popover.stack .stack-age {
+  font-size: 11px;
+}
+
 /* The error log's text area. */
 .report-text {
   border-color: var(--om-divider);

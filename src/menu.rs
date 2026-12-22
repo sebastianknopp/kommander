@@ -10,7 +10,10 @@
 // Folder, New Text File and the terminal, then Paste. Copy Path (as text)
 // sits with the clipboard items. Items show the key that does the same
 // from the keyboard. The items run through the window (see window.rs,
-// `run_command`), the same way as their keys.
+// `run_command`), the same way as their keys. The quick folder's stack
+// (stack.rs) shows the same menu for its files, with Show in Folder added,
+// no Paste (it has no folder of its own on screen), and the transfers
+// going to the active panel's folder.
 
 use std::cell::RefCell;
 
@@ -49,9 +52,12 @@ pub enum Command {
     Compress,
     /// Unpack the .zip files acted on next to them.
     Extract,
+    /// The active panel goes to the file's folder, with the cursor on the
+    /// file (offered only in the quick folder's stack).
+    Reveal,
 }
 
-const COMMANDS: [Command; 20] = [
+const COMMANDS: [Command; 21] = [
     Command::Open,
     Command::OpenWith,
     Command::Preview,
@@ -72,6 +78,7 @@ const COMMANDS: [Command; 20] = [
     Command::NewTextFile,
     Command::Compress,
     Command::Extract,
+    Command::Reveal,
 ];
 
 impl Command {
@@ -98,6 +105,7 @@ impl Command {
             Command::NewTextFile => "new-text-file",
             Command::Compress => "compress",
             Command::Extract => "extract",
+            Command::Reveal => "reveal",
         }
     }
 }
@@ -128,6 +136,10 @@ pub struct Context {
     pub network: bool,
     /// Every file acted on is a .zip archive (Extract Here is offered).
     pub zips: bool,
+    /// The menu is on a file in the quick folder's stack (stack.rs), not in
+    /// a panel: there is no panel folder to paste into, copies and moves go
+    /// to the active panel's folder, and Show in Folder is offered.
+    pub stack: bool,
 }
 
 /// One menu item: its label (with "_" before the mnemonic), the action it
@@ -213,16 +225,31 @@ pub fn sections(context: &Context) -> Vec<Vec<Item>> {
     if folder {
         open.push(item("Open Termi_nal Here", Terminal, None));
     }
+    if context.stack {
+        open.push(item("Show in Fo_lder", Reveal, None));
+    }
     sections.push(open);
 
-    sections.push(vec![
-        item("Cu_t", Cut, Some("<Control>x")),
-        item("_Copy", Copy, Some("<Control>c")),
-        item("_Paste", Paste, Some("<Control>v")),
-        item("Copy Pat_h", CopyPath, Some("<Shift><Control>c")),
-        item("Cop_y to Other Panel", CopyToOther, Some("F5")),
-        item("Move to Other P_anel", MoveToOther, Some("F6")),
-    ]);
+    if context.stack {
+        // The stack has no folder of its own on screen to paste into, and
+        // F5/F6 there copy or move to the active panel's folder.
+        sections.push(vec![
+            item("Cu_t", Cut, Some("<Control>x")),
+            item("_Copy", Copy, Some("<Control>c")),
+            item("Copy Pat_h", CopyPath, Some("<Shift><Control>c")),
+            item("Cop_y to Panel", CopyToOther, Some("F5")),
+            item("Move to P_anel", MoveToOther, Some("F6")),
+        ]);
+    } else {
+        sections.push(vec![
+            item("Cu_t", Cut, Some("<Control>x")),
+            item("_Copy", Copy, Some("<Control>c")),
+            item("_Paste", Paste, Some("<Control>v")),
+            item("Copy Pat_h", CopyPath, Some("<Shift><Control>c")),
+            item("Cop_y to Other Panel", CopyToOther, Some("F5")),
+            item("Move to Other P_anel", MoveToOther, Some("F6")),
+        ]);
+    }
 
     let mut change = Vec::new();
     if single {
@@ -276,6 +303,11 @@ fn model(sections: &[Vec<Item>]) -> gio::Menu {
 thread_local! {
     /// The menu on screen, if any.
     static OPEN: RefCell<Option<gtk::PopoverMenu>> = const { RefCell::new(None) };
+}
+
+/// Whether a menu is on screen.
+pub fn is_open() -> bool {
+    OPEN.with_borrow(|open| open.as_ref().is_some_and(|popover| popover.is_visible()))
 }
 
 /// Closes the menu, if one is open, and takes it off its widget.
@@ -355,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_file_row() {
-        let context = Context { on: On::File, count: 1, can_paste: true, network: false, zips: false };
+        let context = Context { on: On::File, count: 1, can_paste: true, network: false, zips: false, stack: false };
         assert_eq!(
             labels(context),
             [
@@ -370,14 +402,14 @@ mod tests {
     #[test]
     fn zip_files_can_be_extracted() {
         for count in [1, 3] {
-            let context = Context { on: On::File, count, can_paste: true, network: false, zips: true };
+            let context = Context { on: On::File, count, can_paste: true, network: false, zips: true, stack: false };
             assert_eq!(labels(context).last().unwrap(), &vec!["E_xtract Here", "Compre_ss…"]);
         }
     }
 
     #[test]
     fn a_folder_row() {
-        let context = Context { on: On::Folder, count: 1, can_paste: false, network: false, zips: false };
+        let context = Context { on: On::Folder, count: 1, can_paste: false, network: false, zips: false, stack: false };
         assert_eq!(
             labels(context),
             [
@@ -397,7 +429,7 @@ mod tests {
     #[test]
     fn several_marked_files_leave_out_single_file_items() {
         for on in [On::File, On::Folder] {
-            let context = Context { on, count: 3, can_paste: true, network: false, zips: false };
+            let context = Context { on, count: 3, can_paste: true, network: false, zips: false, stack: false };
             assert_eq!(
                 labels(context),
                 [
@@ -412,7 +444,7 @@ mod tests {
 
     #[test]
     fn empty_space_and_the_parent_row() {
-        let context = Context { on: On::Background, count: 0, can_paste: true, network: false, zips: false };
+        let context = Context { on: On::Background, count: 0, can_paste: true, network: false, zips: false, stack: false };
         assert_eq!(
             labels(context),
             [
@@ -442,18 +474,18 @@ mod tests {
     fn the_network_list_offers_no_file_operations() {
         // A computer or share: open it or bookmark where it points.
         for network in [true, false] {
-            let context = Context { on: On::Pointer, count: 1, can_paste: true, network, zips: true };
+            let context = Context { on: On::Pointer, count: 1, can_paste: true, network, zips: true, stack: false };
             assert_eq!(labels(context), [vec!["_Open"], vec!["Add to _Favourites"]]);
         }
         // Empty space there: Connect to Server instead of New Folder and Paste.
-        let context = Context { on: On::Background, count: 0, can_paste: true, network: true, zips: false };
+        let context = Context { on: On::Background, count: 0, can_paste: true, network: true, zips: false, stack: false };
         let actions: Vec<String> =
             sections(&context).into_iter().flatten().map(|item| item.action).collect();
         assert_eq!(actions, ["win.connect-server", "win.reload", "win.show-hidden"]);
         // Anything else listed there can only be opened (or bookmarked).
-        let context = Context { on: On::Folder, count: 1, can_paste: true, network: true, zips: false };
+        let context = Context { on: On::Folder, count: 1, can_paste: true, network: true, zips: false, stack: false };
         assert_eq!(labels(context), [vec!["_Open"], vec!["Add to _Favourites"]]);
-        let context = Context { on: On::File, count: 2, can_paste: true, network: true, zips: false };
+        let context = Context { on: On::File, count: 2, can_paste: true, network: true, zips: false, stack: false };
         assert_eq!(labels(context), [vec!["_Open"]]);
     }
 
@@ -461,7 +493,7 @@ mod tests {
     fn mnemonics_are_unique_in_each_menu() {
         let all = [On::File, On::Folder, On::Pointer, On::Background];
         for (on, network) in all.iter().flat_map(|&on| [(on, false), (on, true)]) {
-            let context = Context { on, count: 1, can_paste: true, network, zips: true };
+            let context = Context { on, count: 1, can_paste: true, network, zips: true, stack: false };
             let mut letters: Vec<char> = sections(&context)
                 .into_iter()
                 .flatten()
@@ -475,11 +507,84 @@ mod tests {
             letters.dedup();
             assert_eq!(letters.len(), count, "{on:?}");
         }
+        // The quick folder's stack: a file or a folder, Extract Here included.
+        for on in [On::File, On::Folder] {
+            let context = Context { on, count: 1, can_paste: true, network: false, zips: true, stack: true };
+            let mut letters: Vec<char> = sections(&context)
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let (_, after) = item.label.split_once('_').expect("every item has a mnemonic");
+                    after.chars().next().unwrap().to_ascii_lowercase()
+                })
+                .collect();
+            let count = letters.len();
+            letters.sort();
+            letters.dedup();
+            assert_eq!(letters.len(), count, "stack {on:?}");
+        }
+    }
+
+    fn stack(on: On, zips: bool) -> Context {
+        Context { on, count: 1, can_paste: true, network: false, zips, stack: true }
+    }
+
+    #[test]
+    fn a_file_in_the_quick_folders_stack() {
+        let context = stack(On::File, false);
+        assert_eq!(
+            labels(context),
+            [
+                vec!["_Open", "Open _With…", "P_review", "_Edit", "Show in Fo_lder"],
+                vec!["Cu_t", "_Copy", "Copy Pat_h", "Cop_y to Panel", "Move to P_anel"],
+                vec!["Rena_me…", "Mo_ve to Trash", "_Delete Permanently…"],
+                vec!["Compre_ss…"],
+            ]
+        );
+        let all = sections(&context);
+        assert_eq!(all[0].last().unwrap().action, "ctx.reveal");
+        // No folder of its own to paste into.
+        assert!(all.iter().flatten().all(|item| item.action != "ctx.paste"));
+        let find = |action: &str| all.iter().flatten().find(|item| item.action == action).unwrap();
+        assert_eq!((find("ctx.copy-to-other").label, find("ctx.copy-to-other").accel), ("Cop_y to Panel", Some("F5")));
+        assert_eq!((find("ctx.move-to-other").label, find("ctx.move-to-other").accel), ("Move to P_anel", Some("F6")));
+    }
+
+    #[test]
+    fn a_folder_in_the_quick_folders_stack() {
+        assert_eq!(
+            labels(stack(On::Folder, false)),
+            [
+                vec!["_Open", "Open _With…", "P_review", "Open Termi_nal Here", "Show in Fo_lder"],
+                vec!["Cu_t", "_Copy", "Copy Pat_h", "Cop_y to Panel", "Move to P_anel"],
+                vec!["Rena_me…", "Paste _Into Folder", "Mo_ve to Trash", "_Delete Permanently…"],
+                vec!["Compre_ss…"],
+                vec!["Add to _Favourites"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_zip_in_the_quick_folders_stack_can_be_extracted() {
+        assert_eq!(labels(stack(On::File, true)).last().unwrap(), &vec!["E_xtract Here", "Compre_ss…"]);
+    }
+
+    #[test]
+    fn show_in_folder_is_offered_only_in_the_stack() {
+        for on in [On::File, On::Folder, On::Pointer, On::Background] {
+            for (count, network, zips) in [(1, false, false), (3, false, true), (1, true, false)] {
+                let context = Context { on, count, can_paste: true, network, zips, stack: false };
+                assert!(
+                    sections(&context).iter().flatten().all(|item| item.action != "ctx.reveal"),
+                    "{on:?}"
+                );
+            }
+        }
     }
 
     #[test]
     fn items_show_their_keys() {
-        let context = Context { on: On::File, count: 1, can_paste: true, network: false, zips: false };
+        let context = Context { on: On::File, count: 1, can_paste: true, network: false, zips: false, stack: false };
         let all: Vec<Item> = sections(&context).into_iter().flatten().collect();
         let accel = |label: &str| all.iter().find(|item| item.label == label).unwrap().accel;
         assert_eq!(accel("Cu_t"), Some("<Control>x"));

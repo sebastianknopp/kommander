@@ -2109,97 +2109,10 @@ impl Panel {
             return;
         };
         match network::kind_of(&info) {
-            RowKind::Folder => return self.open(&file, None),
-            RowKind::Pointer(target) => return self.follow(&info, &file, target),
-            RowKind::File => {}
+            RowKind::Folder => self.open(&file, None),
+            RowKind::Pointer(target) => self.follow(&info, &file, target),
+            RowKind::File => open_in_default_app(&self.root, &info, &file),
         }
-        // Launched directly with the default app, as Nautilus does.
-        // (gtk::FileLauncher goes through the desktop portal, which asks
-        // "Open With…" instead of using the default app.)
-        let root = self.root.clone();
-        let name = info.display_name().to_string();
-        let context = self.root.display().app_launch_context();
-        let problem = Problem::new("", dialogs::attempt::OPEN_DEFAULT).file(label::FILE, &file);
-        let failed = move |problem: Problem, error: &glib::Error| {
-            let reason = dialogs::reason(error);
-            let summary = dialogs::failed(std::slice::from_ref(&name), "open", "opened", &reason);
-            report::show(&root, Problem { summary, ..problem }.error(error));
-        };
-        if file.is_native() {
-            // GIO picks the app itself; the one it will most likely pick
-            // (the default for the kind of file the name says) goes into
-            // the log and the details.
-            let content_type = info
-                .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
-                .or_else(|| info.content_type())
-                .map(|kind| kind.to_string())
-                .unwrap_or_default();
-            let app = gio::AppInfo::default_for_type(&content_type, false);
-            let address = file.uri().to_string();
-            let mut problem = problem.fact(label::CONTENT_TYPE, &content_type);
-            if let Some(app) = &app {
-                problem = problem.program(app).fact(label::ADDRESS, &address);
-            }
-            gio::AppInfo::launch_default_for_uri_async(
-                &address.clone(),
-                Some(&context),
-                gio::Cancellable::NONE,
-                move |result| match result {
-                    Ok(()) => match &app {
-                        Some(app) => report::launched(app, &address),
-                        None => report::launched_program(dialogs::DEFAULT_APP, "", &address),
-                    },
-                    Err(error) => failed(problem, &error),
-                },
-            );
-            return;
-        }
-        // A file on a network share or the like. Asking GIO for "the default
-        // app" there gives whatever handles smb:// links, not the video
-        // player. So the app is chosen by the kind of file, as for local
-        // files, and gets the address from `uri_for_other_apps`.
-        let window = self.root.root().and_downcast::<gtk::Window>();
-        glib::spawn_future_local(async move {
-            if let Err(error) = network::reconnect(&file, window.as_ref()).await {
-                if !error.matches(gio::IOErrorEnum::FailedHandled) {
-                    failed(problem, &error);
-                }
-                return;
-            }
-            let info = file
-                .query_info_future(
-                    "standard::content-type",
-                    gio::FileQueryInfoFlags::NONE,
-                    glib::Priority::DEFAULT,
-                )
-                .await;
-            let info = match info {
-                Ok(info) => info,
-                Err(error) => return failed(problem, &error),
-            };
-            // A share may not tell (a file still being written or held
-            // elsewhere): then the name says it, as in the preview and
-            // Open With.
-            let content_type = info
-                .content_type()
-                .map(|kind| kind.to_string())
-                .filter(|kind| !kind.is_empty())
-                .unwrap_or_else(|| {
-                    let name = file.basename().unwrap_or_default();
-                    gio::content_type_guess(Some(name), None::<&[u8]>).0.to_string()
-                });
-            let problem = problem.fact(label::CONTENT_TYPE, &content_type);
-            let Some(app) = gio::AppInfo::default_for_type(&content_type, false) else {
-                let error = glib::Error::new(gio::IOErrorEnum::NotFound, dialogs::NO_APP_FOR_KIND);
-                return failed(problem, &error);
-            };
-            let address = uri_for_other_apps(&file).to_string();
-            let problem = problem.program(&app).fact(label::ADDRESS, &address);
-            match app.launch_uris(&[address.as_str()], Some(&context)) {
-                Ok(()) => report::launched(&app, &address),
-                Err(error) => failed(problem, &error),
-            }
-        });
     }
 
     /// Opens a computer or share of the Network list (or a share in a
@@ -2248,7 +2161,7 @@ impl Panel {
             return;
         };
         if is_dir(&info) {
-            toast(&self.root, "Folders can’t be edited");
+            toast(&self.root, dialogs::FOLDERS_NOT_EDITED);
             return;
         }
         let Some(file) = entry_file(&info) else {
@@ -2853,7 +2766,7 @@ fn row_widget(widget: &gtk::Widget) -> Option<gtk::Widget> {
 
 /// What follows the pointer while dragging: the file's icon, with a badge
 /// counting the files when there are several.
-fn drag_picture(icon: &gio::Icon, count: usize) -> gtk::Widget {
+pub fn drag_picture(icon: &gio::Icon, count: usize) -> gtk::Widget {
     let image = gtk::Image::from_gicon(icon);
     image.set_pixel_size(32);
     if count < 2 {
@@ -2929,6 +2842,100 @@ pub fn uri_for_other_apps(file: &gio::File) -> glib::GString {
         return uri;
     }
     file.uri()
+}
+
+/// Opens `file`, whose entry in its folder's listing is `info`, with its
+/// default app; what goes wrong is reported over `widget`. For Enter in a
+/// panel and for the quick folder's stack (stack.rs).
+pub fn open_in_default_app(widget: &impl IsA<gtk::Widget>, info: &gio::FileInfo, file: &gio::File) {
+    // Launched directly with the default app, as Nautilus does.
+    // (gtk::FileLauncher goes through the desktop portal, which asks
+    // "Open With…" instead of using the default app.)
+    let root: gtk::Widget = widget.clone().upcast();
+    let file = file.clone();
+    let name = info.display_name().to_string();
+    let context = root.display().app_launch_context();
+    let window = root.root().and_downcast::<gtk::Window>();
+    let problem = Problem::new("", dialogs::attempt::OPEN_DEFAULT).file(label::FILE, &file);
+    let failed = move |problem: Problem, error: &glib::Error| {
+        let reason = dialogs::reason(error);
+        let summary = dialogs::failed(std::slice::from_ref(&name), "open", "opened", &reason);
+        report::show(&root, Problem { summary, ..problem }.error(error));
+    };
+    if file.is_native() {
+        // GIO picks the app itself; the one it will most likely pick
+        // (the default for the kind of file the name says) goes into
+        // the log and the details.
+        let content_type = info
+            .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
+            .or_else(|| info.content_type())
+            .map(|kind| kind.to_string())
+            .unwrap_or_default();
+        let app = gio::AppInfo::default_for_type(&content_type, false);
+        let address = file.uri().to_string();
+        let mut problem = problem.fact(label::CONTENT_TYPE, &content_type);
+        if let Some(app) = &app {
+            problem = problem.program(app).fact(label::ADDRESS, &address);
+        }
+        gio::AppInfo::launch_default_for_uri_async(
+            &address.clone(),
+            Some(&context),
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(()) => match &app {
+                    Some(app) => report::launched(app, &address),
+                    None => report::launched_program(dialogs::DEFAULT_APP, "", &address),
+                },
+                Err(error) => failed(problem, &error),
+            },
+        );
+        return;
+    }
+    // A file on a network share or the like. Asking GIO for "the default
+    // app" there gives whatever handles smb:// links, not the video
+    // player. So the app is chosen by the kind of file, as for local
+    // files, and gets the address from `uri_for_other_apps`.
+    glib::spawn_future_local(async move {
+        if let Err(error) = network::reconnect(&file, window.as_ref()).await {
+            if !error.matches(gio::IOErrorEnum::FailedHandled) {
+                failed(problem, &error);
+            }
+            return;
+        }
+        let info = file
+            .query_info_future(
+                "standard::content-type",
+                gio::FileQueryInfoFlags::NONE,
+                glib::Priority::DEFAULT,
+            )
+            .await;
+        let info = match info {
+            Ok(info) => info,
+            Err(error) => return failed(problem, &error),
+        };
+        // A share may not tell (a file still being written or held
+        // elsewhere): then the name says it, as in the preview and
+        // Open With.
+        let content_type = info
+            .content_type()
+            .map(|kind| kind.to_string())
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or_else(|| {
+                let name = file.basename().unwrap_or_default();
+                gio::content_type_guess(Some(name), None::<&[u8]>).0.to_string()
+            });
+        let problem = problem.fact(label::CONTENT_TYPE, &content_type);
+        let Some(app) = gio::AppInfo::default_for_type(&content_type, false) else {
+            let error = glib::Error::new(gio::IOErrorEnum::NotFound, dialogs::NO_APP_FOR_KIND);
+            return failed(problem, &error);
+        };
+        let address = uri_for_other_apps(&file).to_string();
+        let problem = problem.program(&app).fact(label::ADDRESS, &address);
+        match app.launch_uris(&[address.as_str()], Some(&context)) {
+            Ok(()) => report::launched(&app, &address),
+            Err(error) => failed(problem, &error),
+        }
+    });
 }
 
 pub fn entry_file(info: &gio::FileInfo) -> Option<gio::File> {
@@ -3395,7 +3402,7 @@ fn detail_label(xalign: f32) -> gtk::Widget {
 
 /// Short date like Nautilus: "14:05" today, "3 Nov", "3 Nov 2023";
 /// yesterday with its time ("Yesterday 14:05"), which Nautilus leaves out.
-fn format_date(date: &glib::DateTime) -> String {
+pub fn format_date(date: &glib::DateTime) -> String {
     let Ok(now) = glib::DateTime::now_local() else {
         return String::new();
     };

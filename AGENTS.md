@@ -65,7 +65,11 @@ Files:
 - `data/commander.css` — the "Commander" look (a modern homage to Norton
   Commander: calm, no frames, the path centred above each list as an
   inverse block in the active panel, cyan cursor bar, amber marks as text, F-keys as number + cyan
-  block, cyan menus, grey questions, red ones for what cannot be undone),
+  block, cyan menus, the quick folder's stack a navy list with the cyan
+  bar like the panels inside a thin cyan line (as a cyan block like the
+  menus the owner found its cursor the wrong way round; the `stack-last`
+  class closes the line), grey questions, red ones for what cannot be
+  undone),
   also embedded; loaded only in that look, after `omarchy.css` in the same
   provider. Variables only (its palette comes from `theme.rs`). The
   delete-for-good and quit questions carry the `destructive-question`
@@ -84,7 +88,12 @@ Module map (`src/`):
 - `window.rs` — main window, header bar, menus, all actions and key
   bindings, the shortcuts and About dialogs; wires panels, sidebar,
   preview and jobs. Left and Right step across the window (favourites,
-  left panel, right panel; Tab still switches panels). Single-panel mode (`win.single-panel`, Ctrl+1 one
+  left panel, right panel; Tab still switches panels). F9 shows the quick
+  folder's stack (`toggle_stack`, see `stack.rs`; its F5/F6 run through
+  `stack_transfer`, its menu through `stack_menu` and
+  `run_stack_command`, which uses the panels' own functions: rename,
+  trash, delete, compress and extract take the panel showing the files
+  as an Option, None for a file no panel shows). Single-panel mode (`win.single-panel`, Ctrl+1 one
   panel / Ctrl+2 both, caught in the key handler; a check item in the main
   menu): the inactive slot is hidden but its panel lives on, `activate`
   (Tab) shows the other one instead (`show_slots`, always before the
@@ -235,7 +244,9 @@ Module map (`src/`):
   logs which app each file was handed to. Tests never write the log.
 - `menu.rs` — the panels' right-click menu (Menu key, Shift+F10): which
   items appear where (tested) and showing it; `window.rs` runs the items
-  (`run_command`) through the same code as their keys.
+  (`run_command`) through the same code as their keys. The quick folder's
+  stack shows it for its files too (`Context.stack`: adds Show in Folder
+  and Copy/Move to Panel, no Paste).
 - `clipboard.rs` — cut, copy and paste of files through the system
   clipboard in GNOME Files's formats (`x-special/gnome-copied-files` and
   the file list), what a paste does (tested), and which files look cut.
@@ -292,9 +303,46 @@ Module map (`src/`):
   favourites), and mounts about to be unmounted (`going`) are left out.
   `connect_location_gone` says whether the eject button did it: then
   panels in it go home; a share that dropped by itself keeps them
-  (`Panel::connection_lost`).
+  (`Panel::connection_lost`). Below the scrolled list, so it never scrolls
+  away, the quick folder's entry (a one-row list of its own, `quick_list`;
+  Down from the last favourite steps onto it, Up back), which opens the
+  stack (`connect_quick`, `quick_anchor`).
+- `stack.rs` — the quick folder's stack, as the Downloads icon in the
+  Mac's Dock: F9 or the entry at the bottom of the favourites shows the
+  folder's 10 latest files rising from there, newest at the bottom. The
+  folder is read on each opening (async GIO); Linux keeps no "date added",
+  so the latest of a file's modified, created and changed times counts
+  (`newest_time`); hidden files and unfinished downloads (`.part`,
+  `.crdownload`) are left out (`latest`, tested). A popover hung on the
+  toast overlay (on the sidebar row, the sidebar would look as if it had
+  the keys; with the sidebar hidden it rises from the lower left corner),
+  its rows buttons, the cursor the focused one, placed by `FnLayout` and
+  moved by one `adw::TimedAnimation`: all rows unfold together from the
+  entry, each to its own place, so none passes another, and the stack
+  fades in as one piece (`rising_y`, `risen`, tested; whole pixels). The
+  owner found rows rising one after another flickery; keep it one
+  motion. The pointer takes the cursor along only when it really moves
+  (GTK repeats the pointer's place whenever the layout changes), rows
+  have no hover look, no transition and no tooltip. Top row "Open
+  “Downloads”" and folders: the active panel goes there; Enter or a click
+  on a file opens it with its app (`panel::open_in_default_app`, the
+  panels' own code); F5/F6 copy or move it into the active panel's folder
+  with the usual question; Escape or F9 closes. A file can be dragged out
+  (`make_draggable`, a file list as from a panel; the stack closes as the
+  drag starts and the drag lives on). A right-click, the Menu key or
+  Shift+F10 on a file shows the panels' menu (hung on the column, not the
+  row: a click in a menu reaches the widgets it hangs on); the row keeps
+  the cursor's look meanwhile (`has-menu`) and gets the cursor back
+  after (`menu_closed`). The menu's keys work on the row under the
+  cursor too (F2, F3, F4, Delete/F8, Shift+Delete, Ctrl+C, Ctrl+X,
+  Ctrl+Shift+C); `window.rs` runs them (`run_stack_command`). A folder
+  not read within 300 ms shows "Reading…" first; when the files come, the
+  popover is given its new size at once (`present`): GTK 4.24 closes a
+  popover it finds smaller than its content.
 - `preferences.rs` — the Preferences dialog (the Look is a drop-down;
-  without an Omarchy theme it offers only GNOME and Commander).
+  without an Omarchy theme it offers only GNOME and Commander; the quick
+  folder is picked with the system's folder dialog, Reset goes back to
+  Downloads).
 - `settings.rs` — `~/.config/kommander/settings.ini` (GLib key file),
   including the look (`look=` gnome, omarchy-colours, omarchy or
   commander; an old
@@ -304,7 +352,8 @@ Module map (`src/`):
   (left or right; restored at start unless folders are given), and
   `recent-servers` (saved as
   soon as it changes; GLib's string-list escaping done by hand, since the
-  Rust binding lacks `set_string_list`).
+  Rust binding lacks `set_string_list`), and `quick-folder` (an address;
+  left out while it is the Downloads folder).
 - `theme.rs` — the look (Preferences: GNOME, Omarchy Colours, Omarchy,
   Commander; both Omarchy looks fall back to GNOME without an Omarchy
   theme, Commander needs none). Colours

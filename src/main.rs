@@ -26,6 +26,7 @@ mod settings;
 mod sidebar;
 mod split;
 mod start;
+mod stack;
 mod theme;
 mod watch;
 mod window;

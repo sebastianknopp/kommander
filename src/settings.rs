@@ -188,6 +188,9 @@ pub struct Settings {
     pub editor_command: String,
     /// On Hyprland, the editor's new window floats in the middle.
     pub editor_floats: bool,
+    /// The quick folder as a URI, whose latest files the stack shows (see
+    /// stack.rs); None means the Downloads folder.
+    pub quick_folder: Option<String>,
 }
 
 impl Default for Settings {
@@ -208,6 +211,7 @@ impl Default for Settings {
             active_panel: 0,
             editor_command: String::new(),
             editor_floats: true,
+            quick_folder: None,
         }
     }
 }
@@ -293,6 +297,7 @@ impl Settings {
                 .unwrap_or(defaults.active_panel),
             editor_command: string("editor-command").map(|v| v.trim().to_string()).unwrap_or_default(),
             editor_floats: boolean("editor-floats").unwrap_or(defaults.editor_floats),
+            quick_folder: string("quick-folder").filter(|uri| !uri.is_empty()),
         }
     }
 
@@ -313,6 +318,9 @@ impl Settings {
         file.set_string(GROUP, "active-panel", PANEL_KEYS[self.active_panel.min(1)]);
         file.set_string(GROUP, "editor-command", &self.editor_command);
         file.set_boolean(GROUP, "editor-floats", self.editor_floats);
+        if let Some(uri) = &self.quick_folder {
+            file.set_string(GROUP, "quick-folder", uri);
+        }
         if !self.recent_servers.is_empty() {
             file.set_value(GROUP, "recent-servers", &string_list_value(&self.recent_servers));
         }
@@ -393,6 +401,7 @@ mod tests {
             // Quotes, a "%f" and a ";" must survive.
             editor_command: r#"'/opt/My Editor/run' --new-window "%f"; x"#.into(),
             editor_floats: false,
+            quick_folder: Some("file:///home/a/My%20Downloads".into()),
         };
         let text = settings.to_key_file().to_data();
         let file = glib::KeyFile::new();
@@ -407,7 +416,7 @@ mod tests {
             "[Kommander]\nicon-size=huge\nshow-hidden=maybe\nleft-sort=colour\nshow-favourites=2\n\
              look=purple\ncolours=pink\ntranslucent-window=yes\nwindow-width=wide\nwindow-height=-5\n\
              window-maximized=very\npanel-split=wide\nsingle-panel=one\nactive-panel=middle\n\
-             editor-floats=sometimes\n",
+             editor-floats=sometimes\nquick-folder=\n",
             glib::KeyFileFlags::NONE,
         )
         .unwrap();

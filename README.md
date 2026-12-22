@@ -26,6 +26,7 @@ you switch it, and otherwise stays out of your way.
 - **Preview (F3)** in the other panel that follows the cursor
 - **Previews** images, highlighted code and text, PDF, video and sound
 - **Favourites sidebar (F1)** with the same bookmarks as GNOME Files
+- **Quick folder (F9)**: your latest downloads rise from the sidebar, like in the Mac's Dock
 - **Drives and USB sticks** in the sidebar, with an eject button
 - **Network list** of the computers and shares found around you
 - **Connect to Server** for smb, sftp, ftp and dav; remembers the last eight
@@ -34,7 +35,6 @@ you switch it, and otherwise stays out of your way.
 - **Cut, copy and paste** files, also to and from GNOME Files
 - **Drag and drop** between the panels and with other apps
 - **Type a path** (Ctrl+L) with Tab completion, or type a name to jump to it
-- **Copy a path** with Ctrl+Shift+C or a double-click on the path strip
 - **Slow or dropped shares**: a spinner while waiting, reconnects by itself, Escape goes back
 - **Three looks**: GNOME, Omarchy's own square style, or Norton Commander blue
 - **Omarchy theme** followed live, light and dark, and an optional see-through window

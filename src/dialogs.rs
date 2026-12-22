@@ -678,6 +678,46 @@ pub const EDITOR_GROUP_HINT: &str =
 pub const EDITOR_COMMAND_TITLE: &str = "Editor Command";
 pub const EDITOR_FLOATS_TITLE: &str = "Floating Editor Window";
 pub const EDITOR_FLOATS_HINT: &str = "A new editor window opens in the middle of the screen";
+/// Preferences: the quick folder group (see stack.rs). Its buttons are text,
+/// not icons: Omarchy's Yaru icon themes lack the usual ones.
+pub const QUICK_FOLDER_GROUP: &str = "Quick Folder";
+pub const QUICK_FOLDER_HINT: &str = "Its latest files open from the bottom of the favourites, or with F9.";
+pub const QUICK_FOLDER_TITLE: &str = "Folder";
+pub const QUICK_FOLDER_CHOOSE: &str = "Choose…";
+pub const QUICK_FOLDER_RESET: &str = "Reset";
+pub const QUICK_FOLDER_CHOOSE_TITLE: &str = "Choose the Quick Folder";
+/// The toast when the folder dialog itself failed.
+pub const QUICK_FOLDER_NOT_CHOSEN: &str = "The folder couldn’t be chosen";
+
+// --- The quick folder's stack (see stack.rs) ---
+
+/// The tooltip of the quick folder's entry in the favourites.
+pub fn quick_tooltip(name: &str) -> String {
+    format!("Latest files in “{name}” (F9)")
+}
+
+/// The stack's top row, which opens the folder itself in the panel.
+pub fn stack_open_folder(name: &str) -> String {
+    format!("Open “{name}”")
+}
+
+/// F4 on a folder.
+pub const FOLDERS_NOT_EDITED: &str = "Folders can’t be edited";
+
+pub const STACK_READING: &str = "Reading…";
+pub const STACK_EMPTY: &str = "No files here yet";
+
+/// The stack's line when the folder could not be read, worded as the
+/// other failures ("Could not read “Downloads”: No such file or directory").
+pub fn stack_unreadable(name: &str, reason: &str) -> String {
+    failed(&[name.to_string()], "read", "read", reason)
+}
+
+/// The refusal when a file of the stack is copied or moved (F5/F6) into
+/// the folder it already is in.
+pub fn already_here(name: &str) -> String {
+    format!("“{name}” is already in this folder")
+}
 /// The toast when Shift+F4 could not start the terminal.
 pub const NO_TERMINAL: &str = "Could not open a terminal";
 
@@ -816,6 +856,8 @@ pub mod attempt {
     pub const CONNECT_SERVER: &str = "Connect to a server (Connect to Server)";
     pub const TYPED_LOCATION: &str = "Open a location typed into the path field (Ctrl+L)";
     pub const FOLLOW_POINTER: &str = "Open a computer or share listed on the network";
+    pub const CHOOSE_QUICK_FOLDER: &str = "Choose the quick folder in Preferences";
+        pub const READ_QUICK_FOLDER: &str = "Read the quick folder’s latest files for its stack";
 
     pub fn new_folder(name: &str) -> String {
         format!("Create the folder “{name}”")
@@ -1286,6 +1328,17 @@ pub fn confirm_quit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quick_folder_stack_names_its_folder() {
+        assert_eq!(quick_tooltip("Downloads"), "Latest files in “Downloads” (F9)");
+        assert_eq!(stack_open_folder("Downloads"), "Open “Downloads”");
+        assert_eq!(
+            stack_unreadable("Downloads", "No such file or directory"),
+            "Could not read “Downloads”: No such file or directory"
+        );
+        assert_eq!(already_here("report.pdf"), "“report.pdf” is already in this folder");
+    }
 
     #[test]
     fn a_vanished_folder_is_named() {

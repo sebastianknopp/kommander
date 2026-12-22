@@ -51,6 +51,12 @@ window.commander-look .favourites list > separator {
   background-color: var(--nc-quiet-line);
 }
 
+/* The line above the quick folder's entry. */
+window.commander-look .favourites > separator {
+  margin: 0 3px;
+  background-color: var(--nc-quiet-line);
+}
+
 window.commander-look .panel > .location-stack,
 window.commander-look .panel.preview > .path-strip,
 window.commander-look .favourites > .favourites-title {
@@ -371,6 +377,45 @@ popover listview > row:hover {
 
 popover entry {
   color: var(--nc-ink);
+}
+
+/* The quick folder's stack (stack.rs): a list like the panels', navy with
+ * the cyan cursor bar. (As a cyan block with a navy cursor, like the
+ * menus, it read the wrong way round next to the file lists: the owner's
+ * finding.) Its rows touch, and a thin cyan line runs around them all, so
+ * the stack stands off from the panel behind it: down both sides of every
+ * row, closed by the top row and the bottom one, so it unfolds with them. */
+popover.stack .stack-row,
+popover.stack .stack-note {
+  margin: 0;
+  background-color: var(--nc-panel);
+  color: var(--nc-text);
+  box-shadow: inset 1px 0 var(--nc-cursor), inset -1px 0 var(--nc-cursor);
+}
+
+popover.stack .stack-row.stack-folder {
+  color: var(--nc-bright);
+  box-shadow: inset 1px 0 var(--nc-cursor), inset -1px 0 var(--nc-cursor),
+              inset 0 1px var(--nc-cursor);
+}
+
+popover.stack .stack-row.stack-last,
+popover.stack .stack-note.stack-last {
+  box-shadow: inset 1px 0 var(--nc-cursor), inset -1px 0 var(--nc-cursor),
+              inset 0 -1px var(--nc-cursor);
+}
+
+popover.stack .stack-row:focus,
+popover.stack .stack-row:focus:hover,
+popover.stack .stack-row:focus:active,
+popover.stack .stack-row.has-menu {
+  background-color: var(--nc-cursor);
+  color: var(--nc-ink);
+  box-shadow: none;
+}
+
+popover.stack .stack-age {
+  opacity: 1;
 }
 
 /* --- Questions: grey with dark text and a line frame --- */

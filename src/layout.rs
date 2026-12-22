@@ -72,13 +72,14 @@ impl FnLayout {
     }
 }
 
-/// The visible children of `widget`, in order.
+/// The visible children of `widget`, in order: those it lays out, so not
+/// a popover hung on it (a menu), which GTK places itself.
 pub fn visible_children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
     let mut children = Vec::new();
     let mut child = widget.first_child();
     while let Some(widget) = child {
         child = widget.next_sibling();
-        if widget.is_visible() {
+        if widget.is_visible() && widget.should_layout() {
             children.push(widget);
         }
     }

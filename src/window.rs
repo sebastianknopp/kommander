@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -18,16 +18,17 @@ use crate::listings::Listings;
 use crate::ops::archive::{self, Kind as ArchiveKind};
 use crate::ops::transfer::{Answer, Conflict, Kind, Request, Resolution, Summary};
 use crate::menu::{self, Command};
-use crate::panel::{MenuTarget, Panel, entry_file};
+use crate::panel::{self, MenuTarget, Panel, entry_file};
 use crate::progress::Operations;
 use crate::settings::{IconSize, Look, Settings, WindowSize};
 use crate::preview::{self, Preview};
 use crate::sidebar::Sidebar;
 use crate::split::Split;
+use crate::stack::{self, Stack};
 use crate::start::{self, Target};
 use crate::dialogs::label;
 use crate::report::{self, Problem};
-use crate::{dialogs, fkeybar, network, openwith, ops, preferences, theme};
+use crate::{dialogs, editor, fkeybar, network, openwith, ops, preferences, theme};
 
 /// Window-wide state: the two panels, which of them is active, and the settings.
 struct State {
@@ -52,6 +53,9 @@ struct State {
     toasts: adw::ToastOverlay,
     /// The favourites sidebar on the left (F1).
     sidebar: Rc<Sidebar>,
+    /// The quick folder's latest files (F9, or its entry at the bottom of
+    /// the favourites; stack.rs).
+    stack: Rc<Stack>,
     settings: RefCell<Settings>,
     /// Copy and move: the worker queue, the header bar button listing the
     /// operations (with the progress strip above the function keys), and
@@ -180,13 +184,57 @@ impl State {
         } else if self.previewing.get().is_some() {
             self.close_preview();
         } else {
+            self.show_in_preview(self.cursor_file());
+        }
+    }
+
+    /// Shows `file` in the preview pane, opening the pane if it is closed.
+    fn show_in_preview(&self, file: Option<gio::File>) {
+        let covered = self.previewing.get().unwrap_or_else(|| {
             let active = self.active.get();
             let covered = if self.single.get() && !self.split.fits_two() { active } else { 1 - active };
             self.slots[covered].set_visible_child_name("preview");
             self.previewing.set(Some(covered));
             self.show_slots();
-            self.previews[covered].show(self.cursor_file());
+            covered
+        });
+        self.previews[covered].show(file);
+    }
+
+    /// F3 on a file picked in the quick folder's stack: shown where F3
+    /// shows the file under the cursor (and replaced by that one as soon
+    /// as the cursor moves).
+    fn preview_file(&self, file: &gio::File) {
+        if self.settings.borrow().preview_in_window {
+            preview::show_in_window(&file.uri(), false);
+        } else {
+            self.show_in_preview(Some(file.clone()));
         }
+    }
+
+    /// F4 on a file picked in the quick folder's stack.
+    fn edit_file(&self, info: &gio::FileInfo, file: &gio::File) {
+        if info.file_type() == gio::FileType::Directory {
+            return self.toast(dialogs::FOLDERS_NOT_EDITED);
+        }
+        let (command, floats) = {
+            let settings = self.settings.borrow();
+            (settings.editor_command.clone(), settings.editor_floats)
+        };
+        editor::open(&self.toasts, &info.display_name(), file, &command, floats);
+    }
+
+    /// Show in Folder: the active panel goes to the folder `file` is in,
+    /// with the cursor on it.
+    fn reveal(&self, file: &gio::File) {
+        let Some(folder) = file.parent() else {
+            return;
+        };
+        if self.preview_in_place() {
+            self.close_preview();
+        }
+        self.panels[self.active.get()].go_to_file(&folder, file.basename().unwrap_or_default());
+        self.focus_panel();
     }
 
     /// Puts the covered panel back, exactly as it was.
@@ -245,6 +293,47 @@ impl State {
         {
             preview::follow_in_window(&file.uri());
         }
+    }
+
+    /// Sends the active panel to `folder` and gives it the keys (a
+    /// favourite, or a folder picked in the quick folder's stack).
+    fn go_to(&self, folder: &gio::File) {
+        // The list comes back from behind the preview to show the folder.
+        if self.preview_in_place() {
+            self.close_preview();
+        }
+        // Already there: the cursor and marks stay as they are.
+        self.panels[self.active.get()].go_to(folder);
+        self.focus_panel();
+    }
+
+    /// F9, or the entry at the bottom of the favourites: shows the quick
+    /// folder's latest files (stack.rs), or closes them. They rise from
+    /// that entry; with the favourites hidden, from the lower left corner
+    /// of the panels.
+    fn toggle_stack(&self) {
+        if self.stack.is_open() {
+            return self.stack.close();
+        }
+        // The keys go back to the list afterwards: it has to be there.
+        if self.preview_in_place() {
+            self.close_preview();
+        }
+        let folder = stack::folder_for(self.settings.borrow().quick_folder.as_deref());
+        // Hung on the panels' area, not on the entry itself: with the keys
+        // in a child of the sidebar, the sidebar would look as if it had
+        // them (its title, the cursor on a favourite).
+        let entry = self.sidebar.quick_anchor().and_then(|entry| entry.compute_bounds(&self.toasts));
+        let from = match entry {
+            Some(entry) => gdk::Rectangle::new(
+                entry.x() as i32,
+                entry.y() as i32,
+                entry.width() as i32,
+                entry.height() as i32,
+            ),
+            None => gdk::Rectangle::new(6, self.toasts.height() - 1, 1, 1),
+        };
+        self.stack.open(&self.toasts, from, &folder);
     }
 
     /// Back from the sidebar to the active panel (unless a dialog has the keys).
@@ -424,7 +513,8 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
     let split = Split::new(&panels_box, &slots[0], &slots[1], settings.panel_split);
 
     // The favourites sidebar left of both panels; hidden, it takes no room.
-    let sidebar = Sidebar::new(settings.show_favourites);
+    let sidebar =
+        Sidebar::new(settings.show_favourites, &stack::folder_for(settings.quick_folder.as_deref()));
     panels_box.set_hexpand(true);
     let main_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     main_box.append(sidebar.widget());
@@ -464,6 +554,7 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
             single: Cell::new(settings.single_panel),
             toasts: toast_overlay.clone(),
             sidebar,
+            stack: Stack::new(),
             settings: RefCell::new(settings),
             jobs: Jobs::new(move |event| {
                 if let Some(state) = on_event.upgrade() {
@@ -509,6 +600,7 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
     }
 
     connect_sidebar(&state);
+    connect_stack(&state);
 
     // A dragged (or reset) divider is remembered.
     let state_weak = Rc::downgrade(&state);
@@ -745,6 +837,15 @@ pub fn build(app: &adw::Application, files: &[gio::File]) {
         if key == gdk::Key::F1 && !modifiers.intersects(any_modifier()) {
             panel.close_search();
             let _ = WidgetExt::activate_action(&window, "win.favourites", None);
+            return glib::Propagation::Stop;
+        }
+
+        // F9 shows the quick folder's latest files (stack.rs), from
+        // anywhere, as F1. In the stack itself F9 closes it again (its
+        // keys are its own, see above).
+        if key == gdk::Key::F9 && !modifiers.intersects(any_modifier()) {
+            panel.close_search();
+            window_state.toggle_stack();
             return glib::Propagation::Stop;
         }
 
@@ -1120,16 +1221,9 @@ fn in_place_preview_key(state: &State, key: gdk::Key, modifiers: gdk::ModifierTy
 fn connect_sidebar(state: &Rc<State>) {
     let state_weak = Rc::downgrade(state);
     state.sidebar.connect_open(move |folder| {
-        let Some(state) = state_weak.upgrade() else {
-            return;
-        };
-        // The list comes back from behind the preview to show the folder.
-        if state.preview_in_place() {
-            state.close_preview();
+        if let Some(state) = state_weak.upgrade() {
+            state.go_to(&folder);
         }
-        // Already there: the cursor and marks stay as they are.
-        state.panels[state.active.get()].go_to(&folder);
-        state.focus_panel();
     });
 
     for (index, panel) in state.panels.iter().enumerate() {
@@ -1183,6 +1277,171 @@ fn connect_sidebar(state: &Rc<State>) {
     });
 }
 
+/// Connects the quick folder's stack (stack.rs): its entry at the bottom
+/// of the favourites opens it (as F9 does); a file picked in it opens with
+/// its app, a folder (or the top row) in the active panel; F5 and F6 there
+/// copy or move the file into the active panel's folder.
+fn connect_stack(state: &Rc<State>) {
+    let state_weak = Rc::downgrade(state);
+    state.sidebar.connect_quick(move |()| {
+        if let Some(state) = state_weak.upgrade() {
+            state.toggle_stack();
+        }
+    });
+
+    // Closed, with or without a file picked: the keys go back to the
+    // panel, as after Enter on a favourite.
+    let state_weak = Rc::downgrade(state);
+    state.stack.connect_closed(move |()| {
+        if let Some(state) = state_weak.upgrade() {
+            state.focus_panel();
+        }
+    });
+
+    let state_weak = Rc::downgrade(state);
+    state.stack.connect_go_to(move |folder| {
+        if let Some(state) = state_weak.upgrade() {
+            state.go_to(&folder);
+        }
+    });
+
+    let state_weak = Rc::downgrade(state);
+    state.stack.connect_open(move |(file, info)| {
+        if let Some(state) = state_weak.upgrade() {
+            panel::open_in_default_app(&state.toasts, &info, &file);
+        }
+    });
+
+    let state_weak = Rc::downgrade(state);
+    state.stack.connect_transfer(move |(file, kind)| {
+        if let Some(state) = state_weak.upgrade() {
+            stack_transfer(&state, file, kind);
+        }
+    });
+
+    let state_weak = Rc::downgrade(state);
+    state.stack.connect_menu(move |(picked, on, at)| {
+        if let Some(state) = state_weak.upgrade() {
+            stack_menu(&state, picked, &on, at);
+        }
+    });
+
+    let state_weak = Rc::downgrade(state);
+    state.stack.connect_command(move |(picked, command)| {
+        if let Some(state) = state_weak.upgrade() {
+            run_stack_command(&state, &picked, command);
+        }
+    });
+}
+
+/// A right-click (or the Menu key) on a file in the quick folder's stack:
+/// the panels' menu for it (menu.rs), on the stack. The stack stays up
+/// under the menu and goes once an item is chosen.
+fn stack_menu(state: &Rc<State>, picked: stack::Picked, on: &gtk::Widget, at: gdk::Rectangle) {
+    let kind = match picked.info.file_type() {
+        gio::FileType::Directory => menu::On::Folder,
+        _ => menu::On::File,
+    };
+    let context = menu::Context {
+        on: kind,
+        count: 1,
+        can_paste: state.clipboard.has_files(),
+        network: false,
+        zips: kind == menu::On::File && is_zip(&picked.file),
+        stack: true,
+    };
+    let state_weak = Rc::downgrade(state);
+    menu::popup(
+        on,
+        &context,
+        &at,
+        move |command| {
+            if let Some(state) = state_weak.upgrade() {
+                state.stack.run(picked.clone(), command);
+            }
+        },
+        {
+            let state_weak = Rc::downgrade(state);
+            move || {
+                if let Some(state) = state_weak.upgrade() {
+                    state.stack.menu_closed();
+                }
+            }
+        },
+    );
+}
+
+/// Runs the menu's `command` on a file picked in the quick folder's stack
+/// (chosen in its menu or by its key), the same way as in a panel: same
+/// questions, Undo, operations queue and toasts. If a panel shows the
+/// file's folder, its cursor follows as if the file had been picked
+/// there; otherwise nothing in the panels moves.
+fn run_stack_command(state: &Rc<State>, picked: &stack::Picked, command: Command) {
+    let window = state.panels_box.root().and_downcast::<adw::ApplicationWindow>();
+    if window.is_some_and(|window| window.visible_dialog().is_some()) {
+        return;
+    }
+    let (file, info) = (picked.file.clone(), &picked.info);
+    let is_folder = info.file_type() == gio::FileType::Directory;
+    let Some(folder) = file.parent() else {
+        return;
+    };
+    let active = &state.panels[state.active.get()];
+    let shown_in = (state.panels.iter())
+        .find(|panel| !panel.is_waiting() && panel.folder().is_some_and(|shown| shown.equal(&folder)));
+    let names = || HashSet::clone(&picked.names);
+    match command {
+        Command::Open if is_folder => state.go_to(&file),
+        Command::Open => panel::open_in_default_app(&state.toasts, info, &file),
+        Command::OpenWith => open_with(state, info, &file),
+        Command::Preview => state.preview_file(&file),
+        Command::Edit => state.edit_file(info, &file),
+        Command::Terminal => active.open_terminal_in(&file),
+        Command::Reveal => state.reveal(&file),
+        Command::Cut => state.clipboard.put(&[file], true),
+        Command::Copy => state.clipboard.put(&[file], false),
+        Command::CopyPath => copy_paths(state, active, vec![file]),
+        Command::CopyToOther => stack_transfer(state, file, Kind::Copy),
+        Command::MoveToOther => stack_transfer(state, file, Kind::Move),
+        Command::Rename => {
+            let old = info.display_name().to_string();
+            rename_file(state, shown_in, file, old, is_folder, names())
+        }
+        Command::PasteInto => paste(state, file),
+        Command::Trash => ask_to_trash(state, shown_in, vec![file]),
+        Command::Delete => delete_permanently(state, shown_in, vec![file], false),
+        Command::Compress => compress_in(state, shown_in, folder, names(), vec![file], is_folder),
+        Command::Extract => extract_in(state, shown_in, folder, vec![file]),
+        Command::AddFavourite => state.sidebar.add_folder(&file),
+        // Not offered for a file in the stack.
+        Command::Paste | Command::NewFolder | Command::NewTextFile => {}
+    }
+}
+
+/// F5 or F6 in the quick folder's stack: asks, then copies or moves `file`
+/// into the active panel's folder ("bring it here"), the same way on as
+/// files dropped onto that panel. Refused where F5 and F6 into a panel
+/// are, and when the file is in that folder already.
+fn stack_transfer(state: &Rc<State>, file: gio::File, kind: Kind) {
+    let panel = &state.panels[state.active.get()];
+    if let Some(server) = panel.unreachable_server() {
+        return state.toast(&dialogs::unreachable_target(&server));
+    }
+    if panel.is_waiting() {
+        if let Some(on_its_way) = panel.destination() {
+            state.toast(&dialogs::still_loading(&file_name(&on_its_way)));
+        }
+        return;
+    }
+    let Some(dest_dir) = panel.folder() else {
+        return;
+    };
+    if file.parent().is_some_and(|parent| parent.equal(&dest_dir)) {
+        return state.toast(&dialogs::already_here(&file_name(&file)));
+    }
+    files_dropped(state, vec![file], dest_dir, kind);
+}
+
 /// The primary menu's button (header bar, or function-key bar in the
 /// Omarchy look).
 fn main_menu_button() -> gtk::MenuButton {
@@ -1231,6 +1490,7 @@ fn add_app_actions(app: &adw::Application, window: &adw::ApplicationWindow, stat
             let for_look = Rc::downgrade(&state);
             let for_translucent = Rc::downgrade(&state);
             let for_editor = Rc::downgrade(&state);
+            let for_quick_folder = Rc::downgrade(&state);
             preferences::present(
                 &window,
                 &state.settings.borrow(),
@@ -1271,6 +1531,13 @@ fn add_app_actions(app: &adw::Application, window: &adw::ApplicationWindow, stat
                             preferences::EditorChange::Command(command) => state.settings.borrow_mut().editor_command = command,
                             preferences::EditorChange::Floats(floats) => state.settings.borrow_mut().editor_floats = floats,
                         }
+                        state.settings.borrow().save();
+                    }
+                },
+                move |quick_folder| {
+                    if let Some(state) = for_quick_folder.upgrade() {
+                        state.sidebar.set_quick_folder(&stack::folder_for(quick_folder.as_deref()));
+                        state.settings.borrow_mut().quick_folder = quick_folder;
                         state.settings.borrow().save();
                     }
                 },
@@ -1542,7 +1809,7 @@ fn add_file_actions(window: &adw::ApplicationWindow, state: &Rc<State>) {
         entry("rename", rename),
         entry("delete", move_to_trash),
         entry("delete-permanently", |state, panel| {
-            delete_permanently(state, panel, panel.files_to_act_on(), false)
+            delete_permanently(state, Some(panel), panel.files_to_act_on(), false)
         }),
     ]);
 }
@@ -1642,6 +1909,14 @@ fn if_showing(panel: &Panel, folder: &Option<gio::File>, then: impl FnOnce(&Pane
     }
 }
 
+/// `if_showing` for files that may be in no panel at all (picked in the
+/// quick folder's stack while no panel shows that folder).
+fn if_shown(panel: &Option<Rc<Panel>>, folder: &Option<gio::File>, then: impl FnOnce(&Panel)) {
+    if let Some(panel) = panel {
+        if_showing(panel, folder, then);
+    }
+}
+
 /// In the Network list nothing can be created, renamed or deleted: says
 /// so with a plain toast (rather than GIO's raw error) and returns true.
 fn refused_in_network(state: &State, panel: &Panel) -> bool {
@@ -1733,9 +2008,24 @@ fn rename(state: &Rc<State>, panel: &Rc<Panel>) {
     };
     let old = info.display_name().to_string();
     let is_folder = info.file_type() == gio::FileType::Directory;
-    let (parent, existing) = (state.panels_box.clone(), panel.names());
+    rename_file(state, Some(panel), file, old, is_folder, panel.names());
+}
+
+/// Asks for the new name of `file` (now called `old`), renames it and
+/// offers Undo. `panel` is the panel showing it, whose cursor follows it;
+/// None for a file picked in the quick folder's stack that no panel
+/// shows. `existing`: the names in its folder.
+fn rename_file(
+    state: &Rc<State>,
+    panel: Option<&Rc<Panel>>,
+    file: gio::File,
+    old: String,
+    is_folder: bool,
+    existing: HashSet<String>,
+) {
+    let parent = state.panels_box.clone();
     let state = state.clone();
-    let panel = panel.clone();
+    let panel = panel.cloned();
     dialogs::rename(&parent, &old.clone(), is_folder, existing, move |new| {
         if new == old {
             return;
@@ -1756,23 +2046,23 @@ fn rename(state: &Rc<State>, panel: &Rc<Panel>) {
             };
             let folder = renamed.parent();
             state.reread_unwatched();
-            if_showing(&panel, &folder, |panel| {
+            if_shown(&panel, &folder, |panel| {
                 panel.put_cursor_on(renamed.basename().unwrap_or_default())
             });
             let state_weak = Rc::downgrade(&state);
-            let panel_weak = Rc::downgrade(&panel);
+            let panel_weak = panel.as_ref().map(Rc::downgrade);
             state.toast_with_undo(&dialogs::renamed(&old, &new), move || {
-                let (Some(state), Some(panel)) = (state_weak.upgrade(), panel_weak.upgrade())
-                else {
+                let Some(state) = state_weak.upgrade() else {
                     return;
                 };
+                let panel = panel_weak.as_ref().and_then(|panel| panel.upgrade());
                 let (renamed, old, new, folder) =
                     (renamed.clone(), old.clone(), new.clone(), folder.clone());
                 glib::spawn_future_local(async move {
                     let back = ops::rename(&renamed, &old).await;
                     state.reread_unwatched();
                     match back {
-                        Ok(back) => if_showing(&panel, &folder, |panel| {
+                        Ok(back) => if_shown(&panel, &folder, |panel| {
                             panel.put_cursor_on(back.basename().unwrap_or_default())
                         }),
                         Err(error) => {
@@ -1796,42 +2086,44 @@ fn rename(state: &Rc<State>, panel: &Rc<Panel>) {
 /// without a trash only the Delete Permanently question is asked instead,
 /// so there is never a second question.
 fn move_to_trash(state: &Rc<State>, panel: &Rc<Panel>) {
-    ask_to_trash(state, panel, panel.files_to_act_on());
+    ask_to_trash(state, Some(panel), panel.files_to_act_on());
 }
 
-/// Asks, then moves `files`, shown in `panel`, to the trash (see above).
-fn ask_to_trash(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
-    if files.is_empty() || refused_in_network(state, panel) {
+/// Asks, then moves `files` to the trash (see above). `panel` is the panel
+/// showing them, whose marks and cursor follow; None for a file picked in
+/// the quick folder's stack that no panel shows (here and in the
+/// functions below).
+fn ask_to_trash(state: &Rc<State>, panel: Option<&Rc<Panel>>, files: Vec<gio::File>) {
+    if files.is_empty() || panel.is_some_and(|panel| refused_in_network(state, panel)) {
         return;
     }
     let state = state.clone();
-    let panel = panel.clone();
+    let panel = panel.cloned();
     glib::spawn_future_local(async move {
         if !ops::can_trash(&files).await {
-            return delete_permanently(&state, &panel, files, true);
+            return delete_permanently(&state, panel.as_ref(), files, true);
         }
         let names: Vec<String> = files.iter().map(file_name).collect();
         let parent = state.panels_box.clone();
         dialogs::confirm_trash(&parent, &names, move || {
-            trash_files(&state, &panel, files.clone())
+            trash_files(&state, panel.clone(), files.clone())
         });
     });
 }
 
 /// Moves `files` to the trash and offers Undo. Files that turn out to have
 /// no trash after all can be deleted permanently instead.
-fn trash_files(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
-    let folder = panel.folder();
-    let neighbour = panel.neighbour_after(&files);
+fn trash_files(state: &Rc<State>, panel: Option<Rc<Panel>>, files: Vec<gio::File>) {
+    let folder = panel.as_ref().and_then(|panel| panel.folder());
+    let neighbour = panel.as_ref().and_then(|panel| panel.neighbour_after(&files));
     let state = state.clone();
-    let panel = panel.clone();
     glib::spawn_future_local(async move {
         let outcome = ops::trash(&files).await;
         state.reread_unwatched();
         // Nothing left (all failed, or the location has no trash): marks and
         // cursor stay, for another try or the Delete Permanently dialog.
         if !outcome.trashed.is_empty() {
-            if_showing(&panel, &folder, |panel| {
+            if_shown(&panel, &folder, |panel| {
                 panel.clear_marks();
                 if let Some(name) = neighbour {
                     panel.put_cursor_on(name);
@@ -1856,10 +2148,11 @@ fn trash_files(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
                 report::record(&problem);
             }
             let state_weak = Rc::downgrade(&state);
-            let panel_weak = Rc::downgrade(&panel);
+            let panel_weak = panel.as_ref().map(Rc::downgrade);
             let trashed = outcome.trashed;
             state.toast_with_undo(&text, move || {
-                if let (Some(state), Some(panel)) = (state_weak.upgrade(), panel_weak.upgrade()) {
+                if let Some(state) = state_weak.upgrade() {
+                    let panel = panel_weak.as_ref().and_then(|panel| panel.upgrade());
                     restore(state, panel, trashed.clone());
                 }
             });
@@ -1868,13 +2161,13 @@ fn trash_files(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
         }
 
         if !outcome.unsupported.is_empty() {
-            delete_permanently(&state, &panel, outcome.unsupported, true);
+            delete_permanently(&state, panel.as_ref(), outcome.unsupported, true);
         }
     });
 }
 
 /// Undo of a trash operation: moves the files back from the trash.
-fn restore(state: Rc<State>, panel: Rc<Panel>, trashed: Vec<ops::Trashed>) {
+fn restore(state: Rc<State>, panel: Option<Rc<Panel>>, trashed: Vec<ops::Trashed>) {
     glib::spawn_future_local(async move {
         let (restored, failed) = match ops::restore(&trashed).await {
             Ok(result) => result,
@@ -1888,7 +2181,7 @@ fn restore(state: Rc<State>, panel: Rc<Panel>, trashed: Vec<ops::Trashed>) {
         };
         state.reread_unwatched();
         if let Some(first) = restored.first() {
-            if_showing(&panel, &first.parent(), |panel| {
+            if_shown(&panel, &first.parent(), |panel| {
                 panel.put_cursor_on(first.basename().unwrap_or_default())
             });
         }
@@ -1909,26 +2202,26 @@ fn restore(state: Rc<State>, panel: Rc<Panel>, trashed: Vec<ops::Trashed>) {
 
 /// Shift+F8, Shift+Delete (and trash-less locations): deletes `files` for
 /// good, folders with their contents, after asking. There is no undo.
-fn delete_permanently(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>, no_trash: bool) {
-    if files.is_empty() || refused_in_network(state, panel) {
+fn delete_permanently(state: &Rc<State>, panel: Option<&Rc<Panel>>, files: Vec<gio::File>, no_trash: bool) {
+    if files.is_empty() || panel.is_some_and(|panel| refused_in_network(state, panel)) {
         return;
     }
     let names: Vec<String> = files.iter().map(file_name).collect();
     let parent = state.panels_box.clone();
     let state = state.clone();
-    let panel = panel.clone();
+    let panel = panel.cloned();
     dialogs::confirm_delete(&parent, &names, no_trash, move || {
-        delete_now(&state, &panel, files.clone());
+        delete_now(&state, panel.clone(), files.clone());
     });
 }
 
 /// Deletes `files` for good, already asked. Files still open elsewhere
 /// (Busy: a video player playing it, or another computer on a share) get
 /// a toast saying so with Try Again, which deletes just those, unasked.
-fn delete_now(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
-    let (state, panel) = (state.clone(), panel.clone());
-    let folder = panel.folder();
-    let neighbour = panel.neighbour_after(&files);
+fn delete_now(state: &Rc<State>, panel: Option<Rc<Panel>>, files: Vec<gio::File>) {
+    let state = state.clone();
+    let folder = panel.as_ref().and_then(|panel| panel.folder());
+    let neighbour = panel.as_ref().and_then(|panel| panel.neighbour_after(&files));
     glib::spawn_future_local(async move {
         let mut failed = Vec::new();
         for file in &files {
@@ -1937,7 +2230,7 @@ fn delete_now(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
             }
         }
         state.reread_unwatched();
-        if_showing(&panel, &folder, |panel| {
+        if_shown(&panel, &folder, |panel| {
             panel.clear_marks();
             if let Some(name) = neighbour {
                 panel.put_cursor_on(name);
@@ -1959,10 +2252,11 @@ fn delete_now(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
         }
         if busy {
             let again: Vec<gio::File> = failed.into_iter().map(|(file, _)| file).collect();
-            let (weak_state, weak_panel) = (Rc::downgrade(&state), Rc::downgrade(&panel));
+            let (weak_state, weak_panel) = (Rc::downgrade(&state), panel.as_ref().map(Rc::downgrade));
             report::show_with_retry(&state.toasts, problem, move || {
-                if let (Some(state), Some(panel)) = (weak_state.upgrade(), weak_panel.upgrade()) {
-                    delete_now(&state, &panel, again.clone());
+                if let Some(state) = weak_state.upgrade() {
+                    let panel = weak_panel.as_ref().and_then(|panel| panel.upgrade());
+                    delete_now(&state, panel, again.clone());
                 }
             });
         } else {
@@ -2083,7 +2377,7 @@ fn trash_dropped(state: &Rc<State>, sources: Vec<gio::File>) {
         return;
     }
     match origin_panel(state, &sources) {
-        Some(panel) => ask_to_trash(state, &panel, sources),
+        Some(panel) => ask_to_trash(state, Some(&panel), sources),
         None => state.toast(dialogs::TRASH_DROP_FROM_PANELS_ONLY),
     }
 }
@@ -2175,6 +2469,7 @@ fn show_menu(state: &Rc<State>, index: usize, target: MenuTarget) {
         can_paste: state.clipboard.has_files(),
         network: panel.is_network_list(),
         zips: on == menu::On::File && !target.files.is_empty() && target.files.iter().all(is_zip),
+        stack: false,
     };
     let at = target.at;
     let state_weak = Rc::downgrade(state);
@@ -2248,8 +2543,8 @@ fn run_command(state: &Rc<State>, panel: &Rc<Panel>, target: &MenuTarget, comman
         }
         Command::CopyToOther => transfer_to_other_panel(state, panel, Kind::Copy, files),
         Command::MoveToOther => transfer_to_other_panel(state, panel, Kind::Move, files),
-        Command::Trash => ask_to_trash(state, panel, files),
-        Command::Delete => delete_permanently(state, panel, files, false),
+        Command::Trash => ask_to_trash(state, Some(panel), files),
+        Command::Delete => delete_permanently(state, Some(panel), files, false),
         // A computer or share: the address it points to, as in GNOME Files.
         Command::AddFavourite => match target.entry.as_ref().map(network::kind_of) {
             Some(network::RowKind::Pointer(Some(address))) => {
@@ -2268,6 +2563,8 @@ fn run_command(state: &Rc<State>, panel: &Rc<Panel>, target: &MenuTarget, comman
             compress(state, panel, files, single_is_folder)
         }
         Command::Extract => extract(state, panel, files),
+        // Offered only in the quick folder's stack.
+        Command::Reveal => {}
     }
 }
 
@@ -2283,9 +2580,10 @@ struct ArchiveJob {
     /// The names of the files asked for, and the files.
     names: Vec<String>,
     sources: Vec<gio::File>,
-    /// The panel it was asked for in, and its folder, where the archive
-    /// or what it unpacked into lands.
-    panel: Rc<Panel>,
+    /// The panel it was asked for in (none for a file picked in the quick
+    /// folder's stack that no panel shows), and the files' folder, where
+    /// the archive or what it unpacked into lands.
+    panel: Option<Rc<Panel>>,
     folder: gio::File,
     /// Compress: the new archive's name.
     archive_name: Option<String>,
@@ -2302,10 +2600,21 @@ fn compress(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>, single_
     let Some(folder) = panel.folder() else {
         return;
     };
+    compress_in(state, Some(panel), folder, panel.names(), files, single_is_folder);
+}
+
+/// Compress… for `files` in `folder`, which holds the names `existing`.
+fn compress_in(
+    state: &Rc<State>,
+    panel: Option<&Rc<Panel>>,
+    folder: gio::File,
+    existing: HashSet<String>,
+    files: Vec<gio::File>,
+    single_is_folder: bool,
+) {
     let names: Vec<String> = files.iter().map(file_name).collect();
-    let existing = panel.names();
     let suggested = dialogs::suggested_archive(&names, single_is_folder, |name| existing.contains(name));
-    let (parent, state, panel) = (state.panels_box.clone(), state.clone(), panel.clone());
+    let (parent, state, panel) = (state.panels_box.clone(), state.clone(), panel.cloned());
     let taken = existing.clone();
     dialogs::compress(&parent, &names.clone(), &suggested, existing, move |typed| {
         let name = dialogs::archive_file_name(&typed);
@@ -2314,7 +2623,7 @@ fn compress(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>, single_
             return state.toast(dialogs::NAME_TAKEN);
         }
         let request = archive::Request::Compress { sources: files.clone(), archive: folder.child(&name) };
-        start_archive(&state, &panel, &folder, request, &names, files.clone(), Some(name));
+        start_archive(&state, panel.as_ref(), &folder, request, &names, files.clone(), Some(name));
     });
 }
 
@@ -2326,6 +2635,11 @@ fn extract(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
     let Some(folder) = panel.folder() else {
         return;
     };
+    extract_in(state, Some(panel), folder, files);
+}
+
+/// Extract Here for the .zip `files` in `folder`.
+fn extract_in(state: &Rc<State>, panel: Option<&Rc<Panel>>, folder: gio::File, files: Vec<gio::File>) {
     let names: Vec<String> = files.iter().map(file_name).collect();
     let request = archive::Request::Extract { archives: files.clone(), dest_dir: folder.clone() };
     start_archive(state, panel, &folder, request, &names, files, None);
@@ -2334,7 +2648,7 @@ fn extract(state: &Rc<State>, panel: &Rc<Panel>, files: Vec<gio::File>) {
 /// Puts Compress or Extract Here in the operations queue.
 fn start_archive(
     state: &Rc<State>,
-    panel: &Rc<Panel>,
+    panel: Option<&Rc<Panel>>,
     folder: &gio::File,
     request: archive::Request,
     names: &[String],
@@ -2348,7 +2662,7 @@ fn start_archive(
         kind,
         names: names.to_vec(),
         sources,
-        panel: panel.clone(),
+        panel: panel.cloned(),
         folder: folder.clone(),
         archive_name,
     };
@@ -2575,7 +2889,7 @@ impl State {
         // The cursor goes to what was made, once it shows (`put_cursor_on`).
         if let Some(first) = summary.created.first().filter(|_| !summary.cancelled) {
             let name = first.basename().unwrap_or_default();
-            if_showing(&job.panel, &Some(job.folder.clone()), |panel| panel.put_cursor_on(name.clone()));
+            if_shown(&job.panel, &Some(job.folder.clone()), |panel| panel.put_cursor_on(name.clone()));
         }
         // Read again even where watched: the archive (or a file unpacked
         // from one) grew after it appeared, which GTK's listing misses.
@@ -2775,6 +3089,12 @@ fn shortcuts_dialog() -> adw::ShortcutsDialog {
     favourites.add(adw::ShortcutsItem::new("Go there in the active panel", "Return"));
     favourites.add(adw::ShortcutsItem::new("Back to the panel", "Escape Tab"));
     favourites.add(adw::ShortcutsItem::new("Remove the favourite", "Delete"));
+    favourites.add(adw::ShortcutsItem::new("Show the quick folder’s latest files", "F9"));
+    favourites.add(adw::ShortcutsItem::new("Open the file picked there", "Return"));
+    favourites.add(adw::ShortcutsItem::new("Copy or move it to the active panel’s folder", "F5 F6"));
+    favourites.add(adw::ShortcutsItem::new("Rename, preview or edit it", "F2 F3 F4"));
+    favourites.add(adw::ShortcutsItem::new("Move it to the trash", "Delete"));
+    favourites.add(adw::ShortcutsItem::new("Its menu, as in a panel", "Menu <Shift>F10"));
 
     let search = adw::ShortcutsSection::new(Some("Jump to Name"));
     search.add(adw::ShortcutsItem::new("Start by typing any letter", "a...z"));

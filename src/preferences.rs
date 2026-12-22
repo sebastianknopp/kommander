@@ -1,11 +1,16 @@
 // The Preferences dialog.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adw::prelude::*;
+use gtk::gio;
 
 use crate::dialogs;
+use crate::report::{self, Problem};
 use crate::settings::{IconSize, Look, Settings};
-use crate::theme;
+use crate::{stack, theme};
 
 /// A change to how F4 opens the editor.
 pub enum EditorChange {
@@ -15,6 +20,8 @@ pub enum EditorChange {
 
 /// Shows the dialog over `parent`, set to `settings`. The `on_…` functions
 /// run right away whenever the user changes that setting.
+// One function per setting reads better at the call site than a struct of them.
+#[allow(clippy::too_many_arguments)]
 pub fn present(
     parent: &impl IsA<gtk::Widget>,
     settings: &Settings,
@@ -23,8 +30,9 @@ pub fn present(
     on_look: impl Fn(Look) + 'static,
     on_translucent: impl Fn(bool) + 'static,
     on_editor: impl Fn(EditorChange) + 'static,
+    on_quick_folder: impl Fn(Option<String>) + 'static,
 ) {
-    let on_editor = std::rc::Rc::new(on_editor);
+    let on_editor = Rc::new(on_editor);
     let Settings { icon_size, preview_in_window, translucent, editor_floats, .. } = *settings;
     let toggles = adw::ToggleGroup::builder()
         .valign(gtk::Align::Center)
@@ -138,12 +146,83 @@ pub fn present(
         editor.add(&floats_row);
     }
 
+    let quick = quick_folder_group(parent.as_ref(), settings.quick_folder.clone(), on_quick_folder);
+
     let page = adw::PreferencesPage::new();
     page.add(&appearance);
     page.add(&preview);
     page.add(&editor);
+    page.add(&quick);
 
     let dialog = adw::PreferencesDialog::new();
     dialog.add(&page);
     dialog.present(Some(parent));
+}
+
+/// The quick folder (stack.rs): which folder it is, a button to choose
+/// another and one to go back to Downloads. The buttons carry text, not
+/// icons: Omarchy's Yaru icon themes lack them (as for the editor group).
+fn quick_folder_group(
+    parent: &gtk::Widget,
+    setting: Option<String>,
+    on_quick_folder: impl Fn(Option<String>) + 'static,
+) -> adw::PreferencesGroup {
+    let on_quick_folder = Rc::new(on_quick_folder);
+    // Both buttons change it, and Choose… starts in the folder it names.
+    let setting = Rc::new(RefCell::new(setting));
+    let folder_row = adw::ActionRow::builder()
+        .title(dialogs::QUICK_FOLDER_TITLE)
+        .subtitle(stack::folder_text(&stack::folder_for(setting.borrow().as_deref())))
+        // A path may hold "&" or "<", which markup would take for tags.
+        .use_markup(false)
+        .subtitle_lines(1)
+        .build();
+    let choose = gtk::Button::builder().label(dialogs::QUICK_FOLDER_CHOOSE).valign(gtk::Align::Center).build();
+    let reset = gtk::Button::builder()
+        .label(dialogs::QUICK_FOLDER_RESET)
+        .valign(gtk::Align::Center)
+        .visible(setting.borrow().is_some())
+        .build();
+    folder_row.add_suffix(&choose);
+    folder_row.add_suffix(&reset);
+
+    // Shows `value` in the row and passes it on.
+    let apply = {
+        let (folder_row, reset, setting) = (folder_row.clone(), reset.clone(), setting.clone());
+        Rc::new(move |value: Option<String>| {
+            folder_row.set_subtitle(&stack::folder_text(&stack::folder_for(value.as_deref())));
+            reset.set_visible(value.is_some());
+            *setting.borrow_mut() = value.clone();
+            on_quick_folder(value);
+        })
+    };
+
+    let parent = parent.clone();
+    let on_choose = apply.clone();
+    choose.connect_clicked(move |_| {
+        let dialog = gtk::FileDialog::builder()
+            .title(dialogs::QUICK_FOLDER_CHOOSE_TITLE)
+            .modal(true)
+            .initial_folder(&stack::folder_for(setting.borrow().as_deref()))
+            .build();
+        let window = parent.root().and_downcast::<gtk::Window>();
+        let (parent, apply) = (parent.clone(), on_choose.clone());
+        dialog.select_folder(window.as_ref(), gio::Cancellable::NONE, move |result| match result {
+            Ok(folder) => apply(stack::setting_for(&folder)),
+            Err(error)
+                if error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) => {}
+            Err(error) => report::show(
+                &parent,
+                Problem::new(dialogs::QUICK_FOLDER_NOT_CHOSEN, dialogs::attempt::CHOOSE_QUICK_FOLDER).error(&error),
+            ),
+        });
+    });
+    reset.connect_clicked(move |_| apply(None));
+
+    let group = adw::PreferencesGroup::builder()
+        .title(dialogs::QUICK_FOLDER_GROUP)
+        .description(dialogs::QUICK_FOLDER_HINT)
+        .build();
+    group.add(&folder_row);
+    group
 }

@@ -363,6 +363,65 @@ paned.panels-split > separator {
   box-shadow: inset 0 -2px var(--accent-bg-color);
 }
 
+/* --- The quick folder: its entry under the favourites, and its stack of
+ * latest files (sidebar.rs, stack.rs) --- */
+
+/* The line above the entry, as between the list's sections. */
+.favourites > separator {
+  margin: 0 12px;
+}
+
+/* The stack has no card of its own: every row is one, so they can unfold
+ * upwards out of the entry (stack.rs places them). */
+popover.stack > contents {
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+/* A little room around each row for its shadow. */
+popover.stack .stack-row,
+popover.stack .stack-note {
+  margin: 2px 6px;
+  padding: 6px 12px;
+  min-height: 22px;
+  border-radius: 9px;
+  font-weight: normal;
+  background-color: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--shade-color) 60%, transparent),
+              0 1px 4px var(--shade-color);
+  /* The cursor moves from row to row at once, as in the panels: faded
+   * over, it trailed behind the pointer and the arrow keys. */
+  transition: none;
+}
+
+/* The cursor: the row the keys are on. The pointer takes it along, so a
+ * row has no look of its own under the pointer or while pressed. */
+popover.stack .stack-row:focus,
+popover.stack .stack-row:focus:hover,
+popover.stack .stack-row:focus:active,
+popover.stack .stack-row.has-menu {
+  outline: none;
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+
+/* The top row leads to the folder itself. */
+popover.stack .stack-folder {
+  font-weight: bold;
+}
+
+popover.stack .stack-age {
+  font-size: smaller;
+  opacity: var(--dim-opacity);
+}
+
+popover.stack .stack-note {
+  color: color-mix(in srgb, var(--popover-fg-color) var(--dim-opacity), transparent);
+}
+
 /* The number of files on the picture that follows the pointer. */
 .drag-count {
   background-color: var(--accent-bg-color);

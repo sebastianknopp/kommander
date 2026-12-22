@@ -3,7 +3,9 @@
 // GNOME Files and the GTK file chooser), the drives and Network (what was
 // found on the network, see network.rs). Clicking an entry
 // (or Enter) sends the active panel there; the keys while the sidebar has
-// the focus are sorted out in window.rs.
+// the focus are sorted out in window.rs. Pinned under the list is the
+// quick folder's entry, which opens the stack of its latest files
+// (stack.rs).
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Follows Nautilus's sidebar (GPL-3.0-or-later, its copy of GTK's places
@@ -352,10 +354,17 @@ pub struct Sidebar {
     /// The favourites were reordered by a drag; the list shows it once the
     /// drag is over.
     reordered: Cell<bool>,
+    /// The quick folder's entry under the list: a list of its own with one
+    /// row, so it never scrolls away and yet looks and steers as the rows
+    /// above it.
+    quick_list: gtk::ListBox,
+    on_quick: Callback<()>,
 }
 
 impl Sidebar {
-    pub fn new(shown: bool) -> Rc<Self> {
+    /// `quick_folder`: the folder whose latest files the entry at the bottom
+    /// shows (stack.rs).
+    pub fn new(shown: bool, quick_folder: &gio::File) -> Rc<Self> {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
             .css_classes(["navigation-sidebar"])
@@ -379,6 +388,14 @@ impl Sidebar {
             .build();
         column.append(&title);
         column.append(&scrolled);
+        // The quick folder's entry, with a line above it as between the
+        // sections of the list.
+        let quick_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar", "quick-entry"])
+            .build();
+        column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        column.append(&quick_list);
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideRight)
             .reveal_child(shown)
@@ -422,7 +439,10 @@ impl Sidebar {
             going: RefCell::default(),
             menu: RefCell::default(),
             reordered: Cell::new(false),
+            quick_list,
+            on_quick: RefCell::default(),
         });
+        sidebar.set_quick_folder(quick_folder);
         sidebar.connect_signals();
         sidebar.watch_bookmarks();
         sidebar.watch_volumes();
@@ -504,6 +524,35 @@ impl Sidebar {
         self.on_gone.replace(Some(Rc::new(f)));
     }
 
+    /// Calls `f` when the quick folder's entry is clicked or Enter is
+    /// pressed on it.
+    pub fn connect_quick(&self, f: impl Fn(()) + 'static) {
+        self.on_quick.replace(Some(Rc::new(f)));
+    }
+
+    /// Names the entry at the bottom after `folder`, the quick folder.
+    pub fn set_quick_folder(self: &Rc<Self>, folder: &gio::File) {
+        let had_focus = self.quick_list.focus_child().is_some();
+        self.quick_list.remove_all();
+        let name = bookmark_name(&folder.uri(), None);
+        let icon: gio::Icon = gio::ThemedIcon::new(bookmark_icon(folder)).upcast();
+        let row = self.make_row(&name, None, &icon, Some(&dialogs::quick_tooltip(&name)), None);
+        // Told apart from a favourite of the same folder: it opens upward.
+        if let Some(content) = row.child().and_downcast::<gtk::Box>() {
+            content.append(&gtk::Image::builder().icon_name("pan-up-symbolic").css_classes(["dimmed"]).build());
+        }
+        self.quick_list.append(&row);
+        if had_focus {
+            row.grab_focus();
+        }
+    }
+
+    /// The entry the stack rises from, while the sidebar shows.
+    pub fn quick_anchor(&self) -> Option<gtk::Widget> {
+        let row = self.quick_list.row_at_index(0)?;
+        (self.revealer.reveals_child() && row.is_mapped()).then(|| row.upcast())
+    }
+
     /// The active panel shows `folder` now: its entry (if any) is selected.
     pub fn set_current(&self, folder: Option<gio::File>) {
         self.current.replace(folder);
@@ -544,6 +593,42 @@ impl Sidebar {
         self.list.connect_row_activated(move |_, row| {
             if let Some(sidebar) = weak.upgrade() {
                 sidebar.activate(row.index());
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.quick_list.connect_row_activated(move |_, _| {
+            let on_quick = weak.upgrade().and_then(|sidebar| sidebar.on_quick.borrow().clone());
+            if let Some(on_quick) = on_quick {
+                on_quick(());
+            }
+        });
+
+        // A list keeps Up and Down to itself and stops at its ends: Down
+        // on the last entry steps on to the quick folder's, Up there back.
+        let weak = Rc::downgrade(self);
+        self.list.connect_keynav_failed(move |_, direction| {
+            let entry = weak.upgrade().and_then(|sidebar| sidebar.quick_list.row_at_index(0));
+            match entry {
+                Some(entry) if direction == gtk::DirectionType::Down => {
+                    entry.grab_focus();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.quick_list.connect_keynav_failed(move |_, direction| {
+            let last = weak.upgrade().and_then(|sidebar| {
+                let entries = sidebar.entries.borrow();
+                entries.iter().rev().find(|entry| entry.row.is_visible()).map(|entry| entry.row.clone())
+            });
+            match last {
+                Some(last) if direction == gtk::DirectionType::Up => {
+                    last.grab_focus();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
             }
         });
 
