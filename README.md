@@ -4,10 +4,13 @@ Two panels. Function keys. No mouse required.
 
 Kommander is a file manager for people who miss Norton Commander but like
 how GNOME Files looks. Copy with F5, move with F6, preview with F3 in the
-other panel. It talks to your NAS, follows your Omarchy theme the moment
-you switch it, and otherwise stays out of your way.
+other panel. F9 brings up your latest downloads, the way the Mac's Dock
+does. It talks to your NAS, follows your Omarchy theme the moment you
+switch it, and otherwise stays out of your way.
 
 ![The Omarchy look: square and monospace, like Omarchy's own apps](docs/screenshots/main-omarchy.png)
+
+![The quick folder: F9 and your latest downloads rise from the favourites](docs/screenshots/quick-folder.gif)
 
 | | |
 | --- | --- |
@@ -20,13 +23,13 @@ you switch it, and otherwise stays out of your way.
 
 - **Two panels** side by side with a draggable split, or just one (Ctrl+1); Tab or arrows switch
 - **Copy (F5) and move (F6)** to the other panel, in the background, with progress and a queue
+- **Quick folder (F9)**: your latest downloads rise from the sidebar; open, copy, move or drag them
 - **Asks before replacing** a file: skip, replace or keep both
 - **Rename (F2), new folder (F7), trash (F8)** with Undo, delete for good (Shift+F8)
 - **Mark files** with Space or Insert, then act on all of them at once
 - **Preview (F3)** in the other panel that follows the cursor
 - **Previews** images, highlighted code and text, PDF, video and sound
 - **Favourites sidebar (F1)** with the same bookmarks as GNOME Files
-- **Quick folder (F9)**: your latest downloads rise from the sidebar, like in the Mac's Dock
 - **Drives and USB sticks** in the sidebar, with an eject button
 - **Network list** of the computers and shares found around you
 - **Connect to Server** for smb, sftp, ftp and dav; remembers the last eight
